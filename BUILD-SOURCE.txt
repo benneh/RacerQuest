@@ -1,0 +1,11 @@
+RacerQuest source snapshot
+
+This archive includes the pinned OpenXR SDK. Extract into a new folder and run:
+  python tools/build.py --release
+Use the Android toolchain described in BUILDING.md. No bootstrap step is needed
+for this vendored archive. Optional research checkouts can be fetched separately.
+
+This is source only. Any paired APK identity is recorded in source-manifest.json;
+pairing does not certify complete-game behavior. It excludes game files,
+test fixtures, saves, signing keys,
+machine logs and generated binaries. See BUILDING.md for signing and installation.

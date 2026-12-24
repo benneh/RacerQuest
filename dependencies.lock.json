@@ -1,0 +1,31 @@
+{
+  "research/SW_RACER_RE": "a9863edd4caaa573f89ff634fa7d1cd6d41738ab",
+  "research/blender-swe1r": "212ed6be805700cb02bf0c28c126eaa79f9ba763",
+  "research/swe1r-tools": "239911513834e19d1530fc908b6dc40eabea25fc",
+  "third_party/OpenXR-SDK": "24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8",
+  "reference/FFmpeg-sanm": {
+    "tag": "n7.1.1",
+    "source": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n7.1.1/libavcodec/sanm.c",
+    "sha256": "8ba92010e865ca9551c45bd330d7c8f3b2386380d973946b6e169ff03547e832",
+    "licenseSha256": "b634ab5640e258563c536e658cad87080553df6f34f62269a21d554844e58bfe",
+    "vimaSource": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n7.1.1/libavcodec/vima.c",
+    "vimaSha256": "762a3411887847b20d4eea77ee252fd5e00903aaab08be6e9eba113713be7da1",
+    "adpcmDataSource": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n7.1.1/libavcodec/adpcm_data.c",
+    "adpcmDataSha256": "47ba6b4638586c34d6f34eaf27e1925a51c1e9a8cc2ae2666e2cb7cdf4638181"
+  },
+  "reference/MIT-KEMAR-diffuse": {
+    "source": "https://sound.media.mit.edu/resources/KEMAR/diffuse.zip",
+    "sha256": "a48e73137390626ef1e45d1de6a4d98530c6aa570e71b40f7c4442241ed5fa22",
+    "authors": [
+      "Bill Gardner",
+      "Keith Martin"
+    ],
+    "copyright": "1994 MIT Media Laboratory",
+    "notice": "notices/mit-kemar/README.md"
+  },
+  "third_party/basis": {
+    "url": "https://github.com/BinomialLLC/basis_universal",
+    "revision": "21fb6e242b1e425a7557c5655bb1b475f71933ca",
+    "tag": "v2_0_3"
+  }
+}

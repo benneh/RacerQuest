@@ -1,0 +1,20 @@
+ABOUT & LICENCES
+RacerQuest 1.0.0 | BenHacks
+Copyright 2026 RacerQuest contributors
+Free software under the GNU AGPL v3. You may use, modify and share it under that licence. It comes with no warranty.
+
+Includes or adapts work from:
+SW_RACER_RE (AGPL v3)
+Blender SWE1R (GPL v3 or later)
+swe1r-tools (GPL v2 or later)
+FFmpeg movie decoders (LGPL v2.1 or later)
+OpenXR, Basis Universal, Android native glue (Apache 2.0)
+JsonCpp and JniPP (MIT), Zstandard (BSD), JNI wrappers (Boost)
+KEMAR audio data by Bill Gardner and Keith Martin, MIT Media Lab
+Menu sounds by Sheyvan, gyzhor and Sclolex (CC0)
+
+Source code, full credits and licence texts:
+github.com/benneh/RacerQuest (see THIRD_PARTY.md)
+The full texts are also inside this app's APK file, at assets/legal/licences.txt
+
+Original game files are required separately. The game, artwork and trademarks belong to their respective owners. Not affiliated with or endorsed by Lucasfilm, Disney or Meta.

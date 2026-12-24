@@ -1,0 +1,9 @@
+Release modifications recorded 24 December 2026
+RacerQuest contributors adapted handling, gravity, orientation and texture processing from SW_RACER_RE by tim-tim707 and contributors (GNU AGPL v3).
+Archive, scene and texture parsing and catalog mapping use work from Blender SWE1R by LightningPirate (Copyright 2021-2024, GPL v3 or later) and OpenSWE1R/swe1r-tools (GPL v2 or later).
+The FFmpeg project, Cyril Zorin, Konstantin Shishkov and Paul B Mahol contributed the sources for the adapted Bl16 video and VIMA audio decoders. Changes include bounded reads, C++ memory management and standalone frame and PCM output. See the decoder notice and LGPL v2.1.
+KEMAR measurements by Bill Gardner and Keith Martin, Copyright 1994 MIT Media Laboratory.
+Menu sounds by Sheyvan, gyzhor and Sclolex (CC0). Edited and mixed for menu feedback.
+OpenXR loader, Copyright 2017-2026 The Khronos Group Inc., 2017-2019 Valve Corporation and LunarG, Inc. Apache 2.0. Includes JsonCpp, JniPP and Android JNI wrappers, Copyright 2020-2021 Collabora, Ltd. (Boost 1.0).
+Android native app glue by the Android Open Source Project. NDK and toolchain notices follow. These include components not linked into this build.
+Headset controller models are used in memory through OpenXR. Runtime decoding uses JsonCpp, Basis Universal by Binomial LLC and Zstandard. Fallback controller artwork was generated for RacerQuest from geometric primitives.

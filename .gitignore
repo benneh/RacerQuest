@@ -1,0 +1,10 @@
+/build/
+/dist/
+/local/
+/research/
+*.keystore
+*.jks
+*.password
+*.apk
+*.idsig
+__pycache__/
