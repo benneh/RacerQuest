@@ -1,6 +1,6 @@
 {
   "kind": "source-snapshot",
-  "sourceDigest": "c02a73fb5d65a8d765a6f544df4e9dd54ec59c6ec637bceaa8bc820edd49acef",
+  "sourceDigest": "0d3241ad620a4dc3fe9d0d1e78f6c414af75ed5455a9b593896f08bbb5e51013",
   "dependencies": {
     "research/SW_RACER_RE": "a9863edd4caaa573f89ff634fa7d1cd6d41738ab",
     "research/blender-swe1r": "212ed6be805700cb02bf0c28c126eaa79f9ba763",
@@ -41,7 +41,7 @@
     "CMakeLists.txt": "8a700848a527c517f975f32c92a909981f32595d55c05e9495d42291a5581c42",
     "CONTRIBUTING.md": "e5961f339f06fc874dd539bf9eed181ef7c560a8a8b3950e07a26a6f9875db4d",
     "LICENSE": "6f1e622c82a380075843bb084a7ec3b1f1d12a4a02526d75e78b0924a860aa75",
-    "README.md": "7b537c8fb5aba05fb07565bc8af35a9ae8f60b830f65c0a63f3dfcf28d8bd124",
+    "README.md": "2301bb5b6ed879e0bc0b31f136971e6010e19601863e9b0d9b7f935b6f4be4e7",
     "THIRD_PARTY.md": "ce573152008cadc4c5cd2b29ef5087928626429aa3268dc8cea0a9dda9d9c659",
     "android/AndroidManifest.xml": "299fe90f02b6695fdabef4d3299c698b3e5463a96e027b75a40def0a2a47e582",
     "android/res/drawable-xxhdpi/app_banner.png": "e2e5d92e6112af11243123090bfe4b246be27fa6be293f82c43d411185f20688",

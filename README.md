@@ -10,7 +10,7 @@ RacerQuest is an independent, free and open-source project. It is not affiliated
 
 STAR WARS and all related characters, names, artwork and trademarks belong to their respective owners. You must own a legitimate copy of the original game to play. No original game files are included.
 
-[Download the Quest APK](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/RacerQuest-v1.0.0.apk) · [Download the trailer (1080p60, 159 MB)](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/Star-Wars-Episode-I-Racer-VR-v4-1080p60.mp4)
+[Download the Quest APK](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/RacerQuest-v1.0.0.apk) · [Watch the release trailer on YouTube](https://www.youtube.com/watch?v=RgsW4BEd8dY) · [Download the trailer (1080p60, 159 MB)](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/Star-Wars-Episode-I-Racer-VR-v4-1080p60.mp4)
 
 [![Cockpit view racing through a desert canyon](media/desert-canyon.jpg)](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/Star-Wars-Episode-I-Racer-VR-v4-1080p60.mp4)
 
