@@ -26,9 +26,15 @@ static void tracedGenerateMipmap(GLenum target) {
     ++dashboardTransfer->mipmaps;
 }
 static uint64_t drawCalls=0,triangles=0;
+static unsigned repeatSolid=1,flushEvery=0;
 static void countedDrawElements(GLenum mode,GLsizei count,GLenum type,const void *indices) {
     ++drawCalls;if(mode==GL_TRIANGLES)triangles+=count/3;
     glDrawElements(mode,count,type,indices);
+    if(flushEvery&&drawCalls%flushEvery==0)glFlush();
+    // Repeat solid geometry to make passes as long as the busiest live scenes,
+    // where the driver splits them. The repeats cannot change the picture.
+    if(repeatSolid>1&&!glIsEnabled(GL_BLEND)&&glIsEnabled(GL_DEPTH_TEST))
+        for(unsigned i=1;i<repeatSolid;++i)glDrawElements(mode,count,type,indices);
 }
 // Counters affect this diagnostic translation unit only, never the APK.
 #define glDrawElements countedDrawElements
@@ -84,6 +90,52 @@ struct RaceRenderProbe {
         require(a.raceField->raceRandom().state==gameplaySeed,"Radar changed gameplay RNG");
         std::cout<<"PASS RADAR_RENDER eye_comparisons="<<comparisons<<" changed_eyes="<<changedEyes
                  <<";settings cycle/save,nonblocking pending/reset rejection,pause and gameplay RNG isolation;not live Touch/comfort\n";return 0;
+    }
+    // The original race HUD through the real App code, in every race view.
+    static int hudViews(App &a,const std::string &output,int size) {
+        TrackQueries world(*a.collision);
+        a.settings.enhancements=true;a.settings.raceDisplay=1;a.menu=false;a.timedDriving=true;a.resetRaceHud();
+        require(a.raceHudVisible(),"Original HUD is not available");
+        for(unsigned step=0;step<1200&&a.vehicle->race().countdown();++step)require(a.raceField->step(world,{},1./120),"HUD countdown failed");
+        DrivingInput controls{};controls.throttle=1;
+        for(unsigned step=0;step<360;++step)require(a.raceField->step(world,controls,1./120),"HUD drive failed");
+        const auto gameplaySeed=a.raceField->raceRandom().state;const XrFovf fov{-.8f,.8f,.8f,-.8f};
+        std::array<std::array<Mat4,3>,2> beams{};std::array<Mat4,2> plumes{};
+        auto &heat=const_cast<HeatState &>(a.vehicle->heatState());auto &damage=const_cast<EngineDamageState &>(a.vehicle->damageState());
+        auto &speed=const_cast<MotionState &>(a.vehicle->motionState()).speed;auto &score=const_cast<TimedRace &>(a.vehicle->race()).score;
+        struct View {const char *name;int raceView,radar;bool trouble;};unsigned checks=0;
+        for(const View view:{View{"cockpit",0,0,false},View{"cockpit-trouble",0,1,true},View{"follow",2,1,true},View{"immersion",4,0,true}}) {
+            a.settings.raceView=view.raceView;a.settings.showRadar=view.radar!=0;a.settings.radarMode=1;a.radarPublished=false;a.radarClock=.1f;a.radarAlpha=view.radar?1.f:0.f;
+            if(view.trouble) {
+                heat.temperature=34;heat.engineStatus={0,4,0,8,0,0};damage.damage={.2f,.7f,.4f,.95f,1,.5f};speed.flags0|=0x800000|0x400;
+                score.completedLaps=1;score.lapTimes[0]=71.25f;score.lapTimes[1]=1.6f;score.totalTime=72.85f;
+            }
+            a.driveBody=podBodyPose(a.vehicle->position,a.vehicle->forward,a.vehicle->up);a.followCamera.reset();
+            for(unsigned frame=0;frame<120;++frame)a.prepareRaceVisuals(1.f/120,size_t(a.raceField->localIndex()));
+            for(unsigned wait=0;view.radar&&!a.radarPublished&&wait<3000;++wait){a.prepareRaceVisuals(0,size_t(a.raceField->localIndex()));std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+            require(a.raceHudCount>20&&a.raceHudCount<raceHudQuads&&(!view.radar||a.radarPublished),"HUD was not prepared");
+            for(unsigned eye=0;eye<2;++eye) {
+                const auto offset=Mat4::translation({eye?.032f:-.032f,0,0});auto camera=Mat4::translation(a.position*50)*Mat4::yaw(a.yaw)*offset;
+                if(view.raceView==4){camera=immersivePodView(a.podMotion,a.seatedEye,a.seatLift);for(unsigned i=12;i<15;++i)camera.m[i]*=50;camera=camera*offset;}
+                const auto pv=projection(fov,10000)*inverseRigid(camera)*uniformScale(50),localPV=projection(fov)*inverseRigid(offset);
+                auto render=[&]{glViewport(0,0,size,size);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);glUseProgram(a.shaderProgram);glActiveTexture(GL_TEXTURE0);glUniform1i(glGetUniformLocation(a.shaderProgram,"image"),0);glUniform1f(a.brightnessLocation,1);glClearColor(.1f,.1f,.15f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+                    a.drawRaceWorld(pv,camera,fov,50,{camera.m[12]/50,camera.m[13]/50,camera.m[14]/50},1,beams,plumes,0);a.drawRaceHud(localPV);require(glIsEnabled(GL_DEPTH_TEST),"HUD left depth testing off");
+                    std::vector<uint8_t> pixels(size*size*4);glReadPixels(0,0,size,size,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());require(glGetError()==GL_NO_ERROR,"HUD GLES error");return pixels;};
+                const auto shown=render();const auto count=a.raceHudCount;a.raceHudCount=0;const auto hidden=render();a.raceHudCount=count;
+                unsigned changed=0;for(size_t p=0;p<shown.size();p+=4)changed+=shown[p]!=hidden[p]||shown[p+1]!=hidden[p+1]||shown[p+2]!=hidden[p+2];
+                require(changed>20000,"HUD drew too few pixels");++checks;
+                a.menu=true;require(!a.raceHudVisible()&&render()!=shown,"HUD stayed over a menu");a.menu=false;
+                std::ofstream image(output+"/hud-"+view.name+"-eye"+std::to_string(eye)+".ppm",std::ios::binary);image<<"P6\n"<<size<<' '<<size<<"\n255\n";for(int y=size-1;y>=0;--y)for(int x=0;x<size;++x)image.write((const char*)&shown[(y*size+x)*4],3);
+                std::cout<<"HUD_VIEW "<<view.name<<" eye="<<eye<<" quads="<<count<<" changed_pixels="<<changed<<" flags="<<std::hex<<speed.flags0<<','<<speed.flags1<<std::dec<<" temperature="<<heat.temperature<<" damage="<<damage.damage[0]<<" hits="<<a.vehicle->damageEvents<<'\n';
+            }
+        }
+        const auto begin=std::chrono::steady_clock::now();for(unsigned i=0;i<1000;++i)a.updateRaceHud(1.f/120);
+        const double cost=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count()/1000;
+        a.settings.raceDisplay=0;a.updateRaceHud(1.f/120);require(!a.raceHudCount&&!a.raceHudVisible(),"Dashboard choice still drew the HUD");
+        a.settings.raceDisplay=2;a.gridIntroduction.active=true;require(!a.raceHudVisible(),"HUD covered the introduction");a.gridIntroduction.active=false;
+        require(a.raceHudVisible()&&a.settings.cockpitDashboard(),"Both displays are not available together");
+        require(a.raceField->raceRandom().state==gameplaySeed,"HUD changed gameplay RNG");
+        std::cout<<"PASS HUD_RENDER eye_views="<<checks<<" update_ms="<<cost<<" atlas="<<a.raceHudArt->atlas.width<<'x'<<a.raceHudArt->atlas.height<<'\n';return 0;
     }
     static int flameViews(App &a,const std::string &assets,const std::string &output,int size) {
         auto models=Bytes::read(assets+"/out_modelblock.bin"),textures=Bytes::read(assets+"/out_textureblock.bin");
@@ -456,6 +508,32 @@ struct RaceRenderProbe {
             if(a.pollDashboard()){dashboardRingIndex=next;return true;}
             a.dashboardTexture=previous;return false;
         };
+        bool smooth=std::getenv("RQ_SMOOTH")!=nullptr;
+        // Compare the sun, and the depth it reads, with and without antialiasing.
+        const bool compareSmooth=std::getenv("RQ_COMPARE_SMOOTH")!=nullptr;
+        if(compareSmooth&&std::getenv("RQ_REPEAT_SOLID"))repeatSolid=unsigned(std::stoul(std::getenv("RQ_REPEAT_SOLID")));
+        if(compareSmooth&&std::getenv("RQ_FLUSH_EVERY"))flushEvery=unsigned(std::stoul(std::getenv("RQ_FLUSH_EVERY")));
+        const int eyeSize=compareSmooth?int(size*Settings{}.scale):size;
+        std::function<void(GLuint,GLuint)> inspectDepth;std::vector<uint8_t> inspected;
+        unsigned smoothChecks=0,smoothDepthFailures=0,smoothSunFailures=0,hiddenSuns=0;
+        GLuint inspectProgram=0,inspectTexture=0;
+        if(compareSmooth) {
+            auto shader=[](GLenum type,const char *text){const auto s=glCreateShader(type);glShaderSource(s,1,&text,nullptr);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);require(ok,"Depth inspection shader failed");return s;};
+            inspectProgram=glCreateProgram();
+            glAttachShader(inspectProgram,shader(GL_VERTEX_SHADER,"#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0.,1.);}"));
+            glAttachShader(inspectProgram,shader(GL_FRAGMENT_SHADER,"#version 300 es\nprecision highp float;uniform highp sampler2D depth;out vec4 p;void main(){float d=texelFetch(depth,ivec2(gl_FragCoord.xy),0).r;p=vec4(d<1.?1.:0.,d,0.,1.);}"));
+            glLinkProgram(inspectProgram);GLint ok=0;glGetProgramiv(inspectProgram,GL_LINK_STATUS,&ok);require(ok,"Depth inspection link failed");
+            GLint old=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glGenTextures(1,&inspectTexture);glBindTexture(GL_TEXTURE_2D,inspectTexture);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,size,size,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);glBindTexture(GL_TEXTURE_2D,old);
+        }
+        auto readDepth=[&](GLuint colour,GLuint depth) {
+            GLint oldProgram=0,oldTexture=0,oldArray=0;glGetIntegerv(GL_CURRENT_PROGRAM,&oldProgram);glGetIntegerv(GL_TEXTURE_BINDING_2D,&oldTexture);glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&oldArray);
+            const bool blend=glIsEnabled(GL_BLEND);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,0,0);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,inspectTexture,0);
+            glUseProgram(inspectProgram);glBindTexture(GL_TEXTURE_2D,depth);GLuint array=0;glGenVertexArrays(1,&array);glBindVertexArray(array);glDrawArrays(GL_TRIANGLES,0,3);glBindVertexArray(oldArray);glDeleteVertexArrays(1,&array);
+            inspected=capture();
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,colour,0);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,depth,0);
+            glUseProgram(oldProgram);glBindTexture(GL_TEXTURE_2D,oldTexture);if(blend)glEnable(GL_BLEND);glEnable(GL_DEPTH_TEST);
+        };
         for(unsigned frame=0;frame<seconds*120;++frame) {
             framesRun=frame+1;
             const auto begin=std::chrono::steady_clock::now();
@@ -505,15 +583,19 @@ struct RaceRenderProbe {
             for(unsigned side=0;side<2;++side)if(a.plumePose.visible&(1u<<side))plumes[side]=gameTransformToVR(enginePlumeMeshTransform(a.plumes[side],a.plumePose,side,cameraGame));
             presentation.push_back(milliseconds(poseStart));
             auto render=[&](unsigned eye){
-                static const bool smooth=std::getenv("RQ_SMOOTH")!=nullptr;GLint colour=0,depth=0;
+                GLint colour=0,depth=0;
                 a.resolveEye();glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&colour);glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&depth);
-                if(smooth)require(a.smoothEye(GLuint(colour),GLuint(depth)),"Antialiasing unavailable");
-                glViewport(0,0,size,size);glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);glActiveTexture(GL_TEXTURE0);glUniform1i(glGetUniformLocation(a.shaderProgram,"image"),0);
+                // RQ_DEPTH_TEXTURE selects the depth storage used up to build 214.
+                static const bool depthTexture=std::getenv("RQ_DEPTH_TEXTURE")!=nullptr;a.smoothWorld=false;
+                if(smooth)require(depthTexture?a.smoothEye(GLuint(colour),GLuint(depth)):a.beginSmoothWorld(GLuint(colour),GLuint(depth),size,size),"Antialiasing unavailable");
+                // The live app draws into a scissored part of a larger eye image.
+                glViewport(0,0,eyeSize,eyeSize);glScissor(0,0,eyeSize,eyeSize);if(compareSmooth)glEnable(GL_SCISSOR_TEST);else glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);glActiveTexture(GL_TEXTURE0);glUniform1i(glGetUniformLocation(a.shaderProgram,"image"),0);
                 const auto clear=a.courseEnvironment.background;glClearColor(clear.x,clear.y,clear.z,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
                 glUniform1f(a.brightnessLocation,1);a.fog.set(a.courseEnvironment.fog(),.5f);a.lighting.set();
                 const auto eyeCamera=camera*Mat4::translation({eye?.032f:-.032f,0,0});const Vec3 cam{eyeCamera.m[12]/50,eyeCamera.m[13]/50,eyeCamera.m[14]/50};
                 const auto pv=projection(fov,a.courseEnvironment.farDistance*.5f)*inverseRigid(eyeCamera)*uniformScale(50);
                 a.drawRaceWorld(pv,eyeCamera,fov,50,cam,1,beams,plumes,0);
+                if(inspectDepth)inspectDepth(GLuint(colour),GLuint(depth));
                 // Stand in for the live controller pass that follows the world.
                 if(smooth)a.smoothEye(GLuint(colour),GLuint(depth));
                 a.draw(a.dashboardMesh,a.dashboardTexture,projection(fov)*Mat4::translation({0,-.3f,-.8f}));
@@ -550,6 +632,27 @@ struct RaceRenderProbe {
                     if(a.settings.sceneryLights&&a.lastLightCandidateCount){a.settings.sceneryLights=false;render(eye);++lightChecks;lightChangedEyes+=capture()!=bounded;a.settings.sceneryLights=true;render(eye);}
                 }
             }
+            if(compareSmooth&&(frame%120==119||(frame>=1320&&frame%30==29)))for(unsigned eye=0;eye<2;++eye) {
+                std::array<std::vector<uint8_t>,2> images,depths,sunless;std::array<unsigned,2> sunPixels{};
+                auto timed=[&]{a.gpuTimer.beginFrame();a.gpuTimer.beginEye(eye);render(eye);a.gpuTimer.endEye();glFlush();a.gpuTimer.endFrame();};
+                for(unsigned mode=0;mode<2;++mode) {
+                    smooth=mode!=0;
+                    timed();images[mode]=capture();
+                    inspectDepth=readDepth;timed();inspectDepth=nullptr;depths[mode]=inspected;
+                    a.settings.sunEffects=false;timed();sunless[mode]=capture();const auto &without=sunless[mode];a.settings.sunEffects=true;
+                    for(size_t i=0;i<without.size();i+=4){int change=0;for(unsigned c=0;c<3;++c)change+=std::abs(int(without[i+c])-int(images[mode][i+c]));sunPixels[mode]+=change>12;}
+                }
+                unsigned solid=0,wrong=0;for(size_t i=0;i<depths[0].size();i+=4){if(int(i/4)%size>=eyeSize||int(i/4)/size>=eyeSize)continue;solid+=depths[0][i]>127;wrong+=(depths[0][i]>127)!=(depths[1][i]>127);}
+                // Smoothed edges alone differ in about one pixel in two hundred.
+                unsigned changed=0;for(size_t i=0;i<images[0].size();i+=4){int change=0;for(unsigned c=0;c<3;++c)change+=std::abs(int(images[0][i+c])-int(images[1][i+c]));changed+=change>12;}
+                // Splitting a pass between coplanar pod layers can also lighten the hood, so
+                // forced splits allow for that much; a wrong sun changes far more.
+                const unsigned area=unsigned(eyeSize*eyeSize),limit=flushEvery?area/12:area/50;const bool depthBad=wrong>area/50,sunBad=changed>limit;
+                ++smoothChecks;smoothDepthFailures+=depthBad;smoothSunFailures+=sunBad;hiddenSuns+=sunPixels[0]<area/1000;
+                drawCalls=triangles=0;render(eye);std::cout<<"SMOOTH_COMPARE frame="<<frame+1<<" draws="<<drawCalls<<" triangles="<<triangles<<" eye="<<eye<<" solid="<<solid<<" depth_mismatch="<<wrong<<" sun_pixels_plain="<<sunPixels[0]<<" sun_pixels_smooth="<<sunPixels[1]<<" picture_mismatch="<<changed<<" limit="<<limit<<" ok="<<!(depthBad||sunBad)<<'\n'<<std::flush;
+                if(sunBad&&smoothSunFailures<=4)for(unsigned picture=0;picture<4;++picture){const unsigned mode=picture%2;const auto &pixels=picture<2?images[mode]:sunless[mode];std::ofstream out(output+"/smooth-"+std::to_string(frame+1)+"-"+std::to_string(eye)+(picture<2?"":"-sunless")+(mode?"-on":"-off")+".ppm",std::ios::binary);out<<"P6\n"<<size<<' '<<size<<"\n255\n";for(int y=size-1;y>=0;--y)for(int x=0;x<size;++x)out.write((char*)&pixels[(y*size+x)*4],3);}
+                smooth=std::getenv("RQ_SMOOTH")!=nullptr;
+            }
             if(fullRace&&lapChanged){++lapSamples;savePicture(frame+1);std::cout<<"FULL_RACE_LAP model="<<model<<" frame="<<frame+1<<" lap="<<laps<<" capture_second="<<(frame+1)/120<<'\n'<<std::flush;}
             else if(!fullRace&&(frame==359||frame==1199))savePicture(frame+1);
             a.raceAudioEvents={};a.scrapeSounds={};
@@ -557,6 +660,11 @@ struct RaceRenderProbe {
             if(fullRace){require(glGetError()==GL_NO_ERROR,"Complete-race GLES error");if(finished)break;}
         }
         glFinish();a.gpuTimer.poll();const auto tail=a.gpuTimer.take();
+        if(compareSmooth) {
+            glDeleteProgram(inspectProgram);glDeleteTextures(1,&inspectTexture);
+            std::cout<<"SMOOTH_RESULT checks="<<smoothChecks<<" hidden_suns="<<hiddenSuns<<" depth_failures="<<smoothDepthFailures<<" sun_failures="<<smoothSunFailures<<'\n'<<std::flush;
+            require(smoothChecks>0&&!smoothDepthFailures&&!smoothSunFailures,"Antialiasing changed what hides the sun");
+        }
         if(ringDashboard){a.dashboardTexture=dashboardRing[0];glDeleteTextures(2,dashboardRing.data()+1);}
         if(traceDashboard)for(unsigned frame=0;frame<seconds*120;++frame) {
             const auto &sample=dashboardTransfers.at(frame);
@@ -574,7 +682,7 @@ struct RaceRenderProbe {
         }
         std::cout<<"MOVING_DONE model="<<model<<" frames="<<seconds*120<<" distance_game_units="<<travelled<<" plume_frames="<<plumeFrames<<" smoke_frames="<<smokeFrames<<" scrape_frames="<<scrapeFrames<<" fireball_frames="<<fireballFrames<<" stress_fireballs="<<stressFireballs<<" stress_smoke_requests="<<stressSmokeRequests<<" peak_smoke_particles="<<peakSmokeParticles<<" exact_eye_comparisons="<<comparisons<<" tail_samples="<<tail.samples<<" tail_disjoint="<<tail.disjoint<<" sky_hidden_frames="<<skyHiddenFrames<<" sun_submitted_frames="<<sunFrames<<" weather_frames="<<weatherFrames<<" weather_blocked_frames="<<weatherBlockedFrames<<" peak_weather_quads="<<peakWeatherQuads<<" light_candidate_frames="<<lightFrames<<" peak_light_candidates="<<peakLightCandidates<<" light_checks="<<lightChecks<<" light_changed_eyes="<<lightChangedEyes<<'\n';
     }
-    static int run(const std::string &exe,const std::string &assets,const std::string &output,unsigned model,unsigned movingSeconds=0,bool stressEffects=false,bool fullRace=false,bool mirror=false,bool sunView=false,bool lightViewMode=false,bool shadowViewMode=false,bool reflectionViewMode=false,bool startTransitionMode=false,bool flameMode=false,bool radarMode=false) {
+    static int run(const std::string &exe,const std::string &assets,const std::string &output,unsigned model,unsigned movingSeconds=0,bool stressEffects=false,bool fullRace=false,bool mirror=false,bool sunView=false,bool lightViewMode=false,bool shadowViewMode=false,bool reflectionViewMode=false,bool startTransitionMode=false,bool flameMode=false,bool radarMode=false,bool hudMode=false) {
         auto entry=std::find_if(std::begin(trackCatalog),std::end(trackCatalog),[&](const auto &e){return e.model==model;});
         require(entry!=std::end(trackCatalog),"Unknown course");
         ANativeActivity activity{};activity.internalDataPath=output.c_str();android_app host{};host.activity=&activity;
@@ -611,6 +719,7 @@ struct RaceRenderProbe {
         auto pod=loadPodModel(assets,readPodModelIds(exe,pilot).detailed);
         a.radarArt=std::make_shared<RadarArtwork>(loadOriginalRadarArtwork(exe,assets+"/out_spriteblock.bin"));
         a.radarRoute=std::make_shared<Route>(a.track.route);
+        if(hudMode)a.raceHudArt=std::make_shared<RaceHudArtwork>(loadRaceHudArtwork(exe,assets+"/out_spriteblock.bin"));if(hudMode)a.raceHudTexture=uploadTexture(a.raceHudArt->atlas);
         a.podMotion=preparePlayerPodMotion(exe,pilot,pod);a.podCables=preparePlayerPodCables(exe,pilot,pod);
         a.podOffsets=readPodVisualOffsets(exe,pilot);
         const auto instruments=preparePlayerCockpit(pod,pilot);
@@ -675,6 +784,7 @@ struct RaceRenderProbe {
         require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"Incomplete diagnostic framebuffer");
         GLint samples=0;glGetIntegerv(GL_SAMPLES,&samples);
         if(radarMode)return radarViews(a,output,size);
+        if(hudMode)return hudViews(a,output,size);
         if(flameMode)return flameViews(a,assets,output,size);
         if(startTransitionMode){const int result=startTransitionViews(a,exe,route,course,size);glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&depth);glDeleteTextures(1,&colour);return result;}
         if(reflectionViewMode){const int result=reflectionViews(a,output,model,size);glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&depth);glDeleteTextures(1,&colour);return result;}
@@ -740,4 +850,4 @@ struct RaceRenderProbe {
         return 0;
     }
 };
-int main(int argc,char **argv){try{if(argc==6&&(std::string(argv[5])=="radar-views"||std::string(argv[5])=="mirror-radar-views"))return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,std::string(argv[5])=="mirror-radar-views",false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="flame-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="start-transition")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="reflection-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="shadow-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="light-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,true);if(argc==5&&std::string(argv[4])=="weather")return RaceRenderProbe::weatherOnly(argv[1],argv[2],argv[3]);if(argc<5||argc>8)throw std::runtime_error("race_render_probe executable assets outputDirectory model [movingSeconds12..60|fullRaceLimit60..1800] [stress-effects|sun-stress|full-race] [mirror]");const unsigned seconds=argc>=6?unsigned(std::stoul(argv[5])):0;const bool sun=argc>=7&&std::string(argv[6])=="sun-stress",stress=sun||argc>=7&&std::string(argv[6])=="stress-effects",full=argc>=7&&std::string(argv[6])=="full-race",mirror=argc==8&&full&&std::string(argv[7])=="mirror";if(argc>=6&&(seconds<(full?60u:12u)||seconds>(full?1800u:60u))||argc>=7&&!stress&&!full||argc==8&&!mirror)throw std::runtime_error("Invalid moving duration/mode");return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),seconds,stress,full,mirror,sun);}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char **argv){try{if(argc==6&&std::string(argv[5])=="hud-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,false,false,false,true);if(argc==6&&(std::string(argv[5])=="radar-views"||std::string(argv[5])=="mirror-radar-views"))return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,std::string(argv[5])=="mirror-radar-views",false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="flame-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="start-transition")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="reflection-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="shadow-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="light-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,true);if(argc==5&&std::string(argv[4])=="weather")return RaceRenderProbe::weatherOnly(argv[1],argv[2],argv[3]);if(argc<5||argc>8)throw std::runtime_error("race_render_probe executable assets outputDirectory model [movingSeconds12..60|fullRaceLimit60..1800] [stress-effects|sun-stress|full-race] [mirror]");const unsigned seconds=argc>=6?unsigned(std::stoul(argv[5])):0;const bool sun=argc>=7&&std::string(argv[6])=="sun-stress",stress=sun||argc>=7&&std::string(argv[6])=="stress-effects",full=argc>=7&&std::string(argv[6])=="full-race",mirror=argc==8&&full&&std::string(argv[7])=="mirror";if(argc>=6&&(seconds<(full?60u:12u)||seconds>(full?1800u:60u))||argc>=7&&!stress&&!full||argc==8&&!mirror)throw std::runtime_error("Invalid moving duration/mode");return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),seconds,stress,full,mirror,sun);}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -2,6 +2,7 @@
 // Adapted from SW_RACER_RE/src/Swr/swrRace.c and src/General/stdMath.c.
 // Exact reference revision is recorded in dependencies.lock.json.
 // Isolated handling functions; not yet a complete vehicle simulation.
+#include "race_hud.hpp"
 #include "physics.hpp"
 #include "watto_behavior.hpp"
 #include "career.hpp"
@@ -174,6 +175,21 @@ FrontendFinishLabels readFrontendFinishLabels(const std::string &executable) {
     };
     result.lap=text(0x4c7038);result.total=text(0x4c7014);
     const uint32_t suffix[]={0x4c6ffc,0x4c6fe4,0x4c6fcc,0x4c6fb4};for(unsigned i=0;i<4;++i)result.suffix[i]=text(suffix[i]);return result;
+}
+RaceHudLabels readRaceHudLabels(const std::string &executable) {
+    const auto b=Bytes::read(executable);
+    auto text=[&](uint32_t address) {
+        std::string value;bool terminated=false;
+        for(unsigned n=0;n<128;++n) {
+            const auto c=b.u8(originalFileOffset(b,address+n,1));if(!c){terminated=true;break;}
+            if(c<32||c>126)throw std::runtime_error("Invalid race display label");value+=char(c);
+        }
+        if(!terminated||value.rfind("/SCREENTEXT_",0)!=0)throw std::runtime_error("Invalid race display label");
+        const auto slash=value.find('/',1);if(slash==std::string::npos)throw std::runtime_error("Invalid race display label token");
+        return value.substr(slash+1);
+    };
+    return {text(0x4c6eb8),text(0x4c6e98),text(0x4c6e74),text(0x4c6e58),text(0x4c6e28),text(0x4c6e10),text(0x4c6de4),
+            text(0x4c6f84),text(0x4c6f64),text(0x4c6f40),text(0x4c6f24),text(0x4c6eec),text(0x4c6f08)};
 }
 FrontendResultsLabels readFrontendResultsLabels(const std::string &executable) {
     const auto b=Bytes::read(executable);FrontendResultsLabels result;

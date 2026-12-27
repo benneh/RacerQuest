@@ -1,17 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
-#include "math.hpp"
+#include "wheel_steering.hpp"
 #include <array>
 namespace rq {
 // VR input only; this does not alter the original vehicle steering calculation.
-// Modes: 0 thumbstick, 1 left bank, 2 right bank, 3 both bank, 4 tip difference.
-// All motion modes receive OpenXR aim poses, whose -Z axis points forward.
+// Modes: 0 thumbstick, 1 left bank, 2 right bank, 3 both bank, 4 tip difference,
+// 5 wheel held in both hands.
+// Modes 1-4 receive OpenXR aim poses, whose -Z axis points forward. Mode 5
+// receives grip poses in the seat frame, indexed by the physical hand.
 class TiltSteering {
     std::array<float, 2> neutral{};
     std::array<float, 2> previousBank{};
     bool calibrated = false;
     int calibratedMode = 0;
     float filtered = 0;
+    WheelGrip wheel;
+
+    float respond(float angle, float fullLockDegrees, float dt, float deadZoneDegrees, int responseCurve) {
+        float deadZone = std::clamp(deadZoneDegrees, 0.f, 8.f);
+        float range = std::clamp(fullLockDegrees, 15.f, 60.f);
+        float magnitude = std::clamp((std::abs(angle) - deadZone) / (range - deadZone), 0.f, 1.f);
+        // Blend linear and cubic response after the dead zone. All presets are
+        // continuous, symmetric and monotone, with the same full-lock angle.
+        // Progressive has half the center gain and twice the outer gain;
+        // strong uses a cubic throughout. Neither boosts the maximum turn rate.
+        float curve = responseCurve * .5f;
+        magnitude *= (1 - curve) + curve * magnitude * magnitude;
+        float target = std::copysign(magnitude, angle);
+        float blend = 1 - std::exp(-std::min(dt, .05f) / .04f);
+        filtered += (target - filtered) * blend;
+        return filtered;
+    }
 
   public:
     // Resume movement smoothly without treating current hand poses as neutral.
@@ -20,6 +39,7 @@ class TiltSteering {
     }
     void reset() {
         calibrated = false;
+        wheel.reset();
         clearSmoothing();
     }
     bool ready() const {
@@ -29,9 +49,29 @@ class TiltSteering {
                 float fullLockDegrees, float dt, float &steering, bool centerHeld = false,
                 float deadZoneDegrees = 3, int responseCurve = 0) {
         steering = 0;
-        if (mode < 1 || mode > 4 || !std::isfinite(fullLockDegrees) || !std::isfinite(dt) || dt < 0 ||
+        if (mode < 1 || mode > 5 || !std::isfinite(fullLockDegrees) || !std::isfinite(dt) || dt < 0 ||
             !std::isfinite(deadZoneDegrees) || responseCurve < 0 || responseCurve > 2)
             return false;
+        if (mode == 5) {
+            for (int hand = 0; hand < 2; ++hand) {
+                const auto &m = poses[hand].m;
+                if (!tracked[hand] || !std::isfinite(m[12]) || !std::isfinite(m[13]) || !std::isfinite(m[14])) {
+                    reset();
+                    return false;
+                }
+            }
+            if (calibratedMode != mode) {
+                reset();
+                calibratedMode = mode;
+            }
+            const float angle = wheel.update(poses[0].point({}), poses[1].point({}));
+            calibrated = wheel.ready();
+            if (!calibrated || centerHeld)
+                filtered = 0;
+            else
+                steering = respond(angle, fullLockDegrees, dt, deadZoneDegrees, responseCurve);
+            return true;
+        }
         std::array<float, 2> bank{};
         for (int hand = 0; hand < 2; ++hand) {
             if (mode != 4 && !(mode & (1 << hand)))
@@ -89,19 +129,7 @@ class TiltSteering {
         // reaches full lock at range 30, even when one hand stays flat.
         if (mode != 4)
             angle /= count;
-        float deadZone = std::clamp(deadZoneDegrees, 0.f, 8.f);
-        float range = std::clamp(fullLockDegrees, 15.f, 60.f);
-        float magnitude = std::clamp((std::abs(angle) - deadZone) / (range - deadZone), 0.f, 1.f);
-        // Blend linear and cubic response after the dead zone. All presets are
-        // continuous, symmetric and monotone, with the same full-lock angle.
-        // Progressive has half the center gain and twice the outer gain;
-        // strong uses a cubic throughout. Neither boosts the maximum turn rate.
-        float curve = responseCurve * .5f;
-        magnitude *= (1 - curve) + curve * magnitude * magnitude;
-        float target = std::copysign(magnitude, angle);
-        float blend = 1 - std::exp(-std::min(dt, .05f) / .04f);
-        filtered += (target - filtered) * blend;
-        steering = filtered;
+        steering = respond(angle, fullLockDegrees, dt, deadZoneDegrees, responseCurve);
         return true;
     }
 };

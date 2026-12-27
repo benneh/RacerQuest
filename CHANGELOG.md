@@ -1,5 +1,15 @@
 # Release history
 
+## 1.1.0 · Android build 216 · 28 December 2026
+
+Adds the original race HUD, with lap, time, position, speed, engine and map displays in every view. It is now the default. Race display in VR settings switches between the original HUD, the cockpit dashboard and both.
+
+Adds a steering wheel mode. Hold the controllers as though gripping a large wheel and turn it with both hands. Set Steering to wheel (both hands) in Controls.
+
+Fixes lens flare showing through canyon walls when race antialiasing is on.
+
+The Windows installer now downloads the latest RacerQuest release from GitHub instead of containing one version, so it needs an internet connection. It checks the download and its signing certificate before installing.
+
 ## 1.0.1 · Android build 208 · 27 December 2026
 
 Adds support for the Steam edition of the game. ZIP the installed Steam folder and import it in the same way as the GOG edition. If a different version is selected, the import message now includes a short code to quote when asking for help.

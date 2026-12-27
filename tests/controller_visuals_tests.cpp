@@ -33,7 +33,7 @@ int main(){try{
             "Thumbstick steering guide did not highlight steering input");
     require(std::abs(controllerGuide(0,.25f,0).stickX)>.99f,
             "Thumbstick steering guide did not animate the stick");
-    for (int mode=0; mode<5; ++mode) for (unsigned step=0; step<13; ++step) {
+    for (int mode=0; mode<6; ++mode) for (unsigned step=0; step<13; ++step) {
         const auto normal=controllerGuide(mode,.25f,step);
         const auto swapped=controllerGuide(mode,.25f,step,true);
         const bool system=normal.highlightedButton==ControllerButton::Menu;
@@ -45,8 +45,8 @@ int main(){try{
             "Swapped steering hint must follow right stick");
     using Shape=SteeringGuideShape;
     const Shape expected[][2]={{Shape::Stick,Shape::None},{Shape::Roll,Shape::None},
-        {Shape::None,Shape::Roll},{Shape::Roll,Shape::Roll},{Shape::Pitch,Shape::Pitch}};
-    for (int mode=0; mode<5; ++mode) for (unsigned hand=0; hand<2; ++hand) {
+        {Shape::None,Shape::Roll},{Shape::Roll,Shape::Roll},{Shape::Pitch,Shape::Pitch},{Shape::None,Shape::None}};
+    for (int mode=0; mode<6; ++mode) for (unsigned hand=0; hand<2; ++hand) {
         auto shape=steeringGuideShape(hand,mode);
         require(shape==expected[mode][hand],"Wrong steering hand or motion plane");
         auto motion=controllerMotionMesh(hand,shape);
@@ -125,5 +125,5 @@ int main(){try{
         }
         for(int count:ink) require(count>0,"A mapped control has no surface lettering");
     }
-    std::cout<<"PASS controller models, action labels, grip rings, tip arcs and thumbstick steering across five modes\n";
+    std::cout<<"PASS controller models, action labels, grip rings, tip arcs and thumbstick steering across six modes\n";
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

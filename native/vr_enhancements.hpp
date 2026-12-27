@@ -9,6 +9,7 @@ struct VrEnhancements {
     bool enhancements = true;
     bool showRadar = false;
     int raceView = 0, rideSmoothing = 2, radarMode = 1;
+    int raceDisplay = 1; // 0 cockpit dashboard, 1 original race HUD, 2 both.
     bool stableCockpit = true, rivalDoppler = true, rivalHeadphones = true;
     bool dynamicVehicleShadows = true, fullSceneryDistance = true;
     bool animatedRivals = true, fullRivalDetail = true, controllerModels = true;
@@ -18,6 +19,8 @@ struct VrEnhancements {
     int raceViewMode() const { return raceView >= 1 && raceView <= 3 ? raceView : 0; }
     bool fullImmersionView() const { return raceView == 4; }
     int rideSmoothingMode() const { return rideSmoothing; }
+    bool originalHud() const { return raceDisplay != 0; }
+    bool cockpitDashboard() const { return raceDisplay != 1; }
     int raceRadarMode() const { return showRadar ? radarMode : 0; }
     bool stableSeat() const { return stableCockpit; }
     bool spatialAudio() const { return enhancements && rivalHeadphones; }

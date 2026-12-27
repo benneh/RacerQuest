@@ -48,7 +48,7 @@ namespace RacerQuestSetup
             var logo = new BitmapImage();
             logo.BeginInit(); logo.StreamSource = Resource("logo.png"); logo.CacheOption = BitmapCacheOption.OnLoad; logo.EndInit();
             Get<Image>("Logo").Source = logo;
-            Text("Footer").Text = "RacerQuest " + version + ". Free, unofficial fan project, not affiliated with Lucasfilm, Disney or Meta. " +
+            Text("Footer").Text = "RacerQuest Setup " + version + ". Free, unofficial fan project, not affiliated with Lucasfilm, Disney or Meta. " +
                 "You need your own copy of STAR WARS Episode I: Racer. Source code: github.com/benneh/RacerQuest. " +
                 "Includes Android Debug Bridge, which uses libusb.";
             Press("BrowseButton").Click += delegate { Browse(); };
@@ -294,7 +294,7 @@ namespace RacerQuestSetup
             if (outcome.GameCopied) steps.Add("When you see the game's title screen, click the button below to remove the copied ZIP from the headset. The game stays.");
             for (int i = 0; i < steps.Count; ++i) steps[i] = (i + 1) + ". " + steps[i];
             if (outcome.KeptNewerVersion) steps.Add("The headset already had a newer RacerQuest, so that version was kept.");
-            Result(true, "RacerQuest is on your headset", string.Join("\n", steps));
+            Result(true, "RacerQuest " + (outcome.KeptNewerVersion ? "" : outcome.Version + " ") + "is on your headset", string.Join("\n", steps));
             Show(Press("TidyButton"), outcome.GameCopied);
             Press("TidyButton").IsEnabled = true;
         }
@@ -347,7 +347,7 @@ namespace RacerQuestSetup
                 Directory.CreateDirectory(folder);
                 using (var payload = new ZipArchive(SetupWindow.Resource("payload.zip"))) payload.ExtractToDirectory(folder);
                 adb = new Adb(Path.Combine(folder, "adb.exe"));
-                var installer = new Installer(adb, Path.Combine(folder, "RacerQuest.apk"), UsbProbe.Look);
+                var installer = new Installer(adb, new ReleaseDownload(ReleaseDownload.Releases, BuildInfo.Signer).Fetch, UsbProbe.Look);
                 setup = new SetupWindow(installer, folder, GameFinder.Find, BuildInfo.Version);
                 new Application().Run(setup.Window);
                 return 0;

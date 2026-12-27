@@ -2,12 +2,16 @@
 // InstallerTests logic <temp>                 small fixtures and a pretend headset
 // InstallerTests game <game folder> <zip>     checks and packs a real installation
 // InstallerTests find                         lists what is found on this PC
+// InstallerTests download <empty folder>       fetches the real latest release from GitHub
 // InstallerTests screens <temp> <png folder>  drives the real window and saves each screen
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -33,14 +37,20 @@ namespace RacerQuestSetup
             public readonly string Root;
             public UsbState Usb = UsbState.NoHeadset;
             public readonly Installer Installer;
+            public bool Offline;
             public Device(string temp)
             {
                 Root = Path.Combine(temp, "device-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(Path.Combine(Root, "sdcard", "Download"));
                 Environment.SetEnvironmentVariable("FAKE_ADB", Root);
                 Set("maker", "Oculus"); Set("model", "Quest 3"); Set("freeKb", "50000000"); Set("devices", "Q3 device");
+                Installer = new Installer(new Adb(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "adb.exe")), Fetch, () => Usb);
+            }
+            AppPackage Fetch(string folder, Action<double> progress, CancellationToken cancel)
+            {
+                if (Offline) throw new SetupException("offline");
                 string apk = Path.Combine(Root, "test.apk"); File.WriteAllText(apk, "apk");
-                Installer = new Installer(new Adb(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "adb.exe")), apk, () => Usb);
+                return new AppPackage { Version = "9.8.7", Path = apk };
             }
             public void Set(string name, string value) { File.WriteAllText(Path.Combine(Root, name), value); }
             public string Log { get { return File.Exists(Path.Combine(Root, "log")) ? File.ReadAllText(Path.Combine(Root, "log")) : ""; } }
@@ -110,7 +120,8 @@ namespace RacerQuestSetup
             string work = Path.Combine(temp, "work space"); Directory.CreateDirectory(work);
             device = new Device(temp);
             var outcome = device.Install(game, work, false, None);
-            Require(outcome.GameCopied && outcome.AccessGranted && outcome.Started && !outcome.KeptNewerVersion, "clean install");
+            Require(outcome.GameCopied && outcome.AccessGranted && outcome.Started && !outcome.KeptNewerVersion && outcome.Version == "9.8.7", "clean install");
+            Require(File.ReadAllText(Path.Combine(device.Root, "installed.apk")) == "apk", "installs the downloaded app");
             using (var zip = ZipFile.OpenRead(device.Zip))
             {
                 var names = zip.Entries.Select(e => e.FullName).ToList();
@@ -137,6 +148,10 @@ namespace RacerQuestSetup
             Require(Fails<SetupException>(() => device.Install(game, work, false, None)).Contains("disconnected"), "cable pulled out");
             Require(!File.Exists(device.Zip) && Directory.GetFiles(work).Length == 0, "half a copy is never offered to the app");
 
+            device = new Device(temp) { Offline = true }; device.Set("otherZips", "/sdcard/Download/racer.zip");
+            Fails<SetupException>(() => device.Install(game, work, true, None));
+            Require(!device.Log.Contains("|install|") && !device.Log.Contains("mv ") && !device.Log.Contains("|push|"), "a failed download leaves the headset alone");
+
             // Another game ZIP in Downloads.
             device = new Device(temp); device.Set("otherZips", "/sdcard/Download/Ben's racer.zip");
             Fails<OperationCanceledException>(() => device.Install(game, work, false, None));
@@ -154,6 +169,121 @@ namespace RacerQuestSetup
             }
             Require(!File.Exists(device.Zip) && !device.Log.Contains("am start") && Directory.GetFiles(work).Length == 0, "cancelled copy");
             Console.WriteLine("PASS logic: " + checks + " checks");
+        }
+
+        /// <summary>A pretend GitHub on this PC.</summary>
+        sealed class Site : IDisposable
+        {
+            readonly HttpListener listener = new HttpListener();
+            public readonly string Releases;
+            public readonly Dictionary<string, byte[]> Files = new Dictionary<string, byte[]>();
+            public readonly List<string> Asked = new List<string>();
+            public string Tag = "v2.3.4";
+            public bool Stall;
+            public Site()
+            {
+                var free = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); free.Start();
+                int port = ((IPEndPoint)free.LocalEndpoint).Port; free.Stop();
+                Releases = "http://localhost:" + port + "/me/app/releases";
+                listener.Prefixes.Add("http://localhost:" + port + "/"); listener.Start();
+                new Thread(Serve) { IsBackground = true }.Start();
+            }
+            void Serve()
+            {
+                try
+                {
+                    while (true)
+                    {
+                        var call = listener.GetContext();
+                        string path = call.Request.Url.AbsolutePath.Replace("/me/app/releases", "");
+                        lock (Asked) Asked.Add(path);
+                        byte[] data;
+                        if (path == "/latest" && Tag != null) call.Response.Redirect(Releases + "/tag/" + Tag);
+                        // GitHub also sends downloads on to another address.
+                        else if (path.StartsWith("/download/" + Tag + "/")) call.Response.Redirect(Releases + path.Replace("/download/", "/stored/"));
+                        else if (path.StartsWith("/stored/") && Files.TryGetValue(path.Substring(path.LastIndexOf('/') + 1), out data))
+                        {
+                            call.Response.ContentLength64 = data.Length;
+                            if (Stall && path.EndsWith(".apk")) { call.Response.OutputStream.Write(data, 0, 10); call.Response.OutputStream.Flush(); continue; }
+                            call.Response.OutputStream.Write(data, 0, data.Length);
+                        }
+                        else call.Response.StatusCode = 404;
+                        call.Response.Close();
+                    }
+                }
+                catch (HttpListenerException) { }
+                catch (ObjectDisposedException) { }
+            }
+            public void Publish(string name, byte[] apk)
+            {
+                Files.Clear(); Files[name] = apk;
+                Files["SHA256SUMS.txt"] = Encoding.UTF8.GetBytes(new string('a', 64) + "  RacerQuest-Setup.exe\r\n" + Hash(apk) + "  " + name + "\r\n" + new string('b', 64) + "  source.zip\r\n");
+            }
+            public void Dispose() { listener.Close(); }
+        }
+
+        static string Hash(byte[] data) { using (var sha = SHA256.Create()) return string.Concat(sha.ComputeHash(data).Select(b => b.ToString("x2"))); }
+        static byte[] Join(params byte[][] parts) { return parts.SelectMany(p => p).ToArray(); }
+        static byte[] Sized(params byte[][] parts) { var all = Join(parts); return Join(BitConverter.GetBytes(all.Length), all); }
+
+        /// <summary>The outline of a signed APK: contents, signing block, end record.</summary>
+        static byte[] FakeApk(byte[] certificate, params uint[] schemes)
+        {
+            var signer = Sized(Sized(Sized(new byte[8]), Sized(Sized(certificate)), new byte[12]), new byte[8], Sized(new byte[4]));
+            var value = Sized(signer);
+            var pairs = Join(schemes.Select(id => Join(BitConverter.GetBytes((long)value.Length + 4), BitConverter.GetBytes(id), value)).ToArray());
+            var size = BitConverter.GetBytes((long)pairs.Length + 24);
+            var body = Join(new byte[100], size, pairs, size, Encoding.ASCII.GetBytes("APK Sig Block 42"));
+            return Join(body, BitConverter.GetBytes(0x06054b50), new byte[12], BitConverter.GetBytes(body.Length), new byte[2]);
+        }
+
+        static void Releases(string temp)
+        {
+            Directory.CreateDirectory(temp);
+            byte[] mine = { 1, 2, 3 }, other = { 4, 5, 6 };
+            const uint v3 = 0xf05368c0, v31 = 0x1b93ad61, padding = 0x42726577;
+            using (var site = new Site())
+            {
+                var source = new ReleaseDownload(site.Releases, Hash(mine));
+                Func<AppPackage> fetch = () => source.Fetch(temp, p => { }, None);
+                var good = FakeApk(mine, v3, padding);
+                site.Publish("RacerQuest-v2.3.4.apk", good);
+                double last = 0;
+                var package = source.Fetch(temp, p => last = p, None);
+                Require(package.Version == "2.3.4" && File.ReadAllBytes(package.Path).SequenceEqual(good) && last == 1, "latest release");
+                site.Asked.Clear(); fetch();
+                Require(!site.Asked.Any(a => a.EndsWith(".apk")), "trying again reuses the download");
+                site.Tag = "v2.4.0"; site.Publish("RacerQuest-v2.4.0.apk", FakeApk(mine, v3));
+                Require(fetch().Version == "2.4.0", "a newer release needs no new installer");
+
+                foreach (var bad in new[] { FakeApk(other, v3), FakeApk(mine, padding), FakeApk(mine, v3, v31), FakeApk(mine, v3, v3), new byte[5], new byte[500] })
+                {
+                    site.Publish("bad.apk", bad);
+                    Require(Fails<SetupException>(() => fetch()).Contains("not signed by"), "someone else's app");
+                }
+                site.Publish("bad.apk", good); site.Files["bad.apk"] = FakeApk(mine, v3);
+                Require(Fails<SetupException>(() => fetch()).Contains("damaged"), "damaged download");
+                site.Publish("bad.apk", good); site.Files.Remove("bad.apk");
+                Require(Fails<SetupException>(() => fetch()).Contains("404"), "missing file");
+                site.Files["SHA256SUMS.txt"] = Encoding.UTF8.GetBytes(Hash(good) + "  ../up.apk\n");
+                Require(Fails<SetupException>(() => fetch()).Contains("too old"), "unusable list");
+                site.Publish("slow.apk", good); site.Stall = true;
+                using (var cancel = new CancellationTokenSource(700))
+                    Fails<OperationCanceledException>(() => source.Fetch(temp, p => { }, cancel.Token));
+                site.Tag = null;
+                Require(Fails<SetupException>(() => fetch()).Contains("GitHub"), "no release");
+                Require(Directory.GetFiles(temp).Select(Path.GetFileName).OrderBy(n => n).SequenceEqual(new[] { "RacerQuest-v2.3.4.apk", "RacerQuest-v2.4.0.apk" }), "nothing unchecked is kept");
+            }
+            var gone = new ReleaseDownload("http://localhost:9/releases", "");
+            Require(Fails<SetupException>(() => gone.Fetch(temp, p => { }, None)).Contains("internet connection"), "offline");
+            Console.WriteLine("PASS releases: " + checks + " checks");
+        }
+
+        static void Download(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            var package = new ReleaseDownload(ReleaseDownload.Releases, BuildInfo.Signer).Fetch(folder, p => { }, None);
+            Console.WriteLine("PASS downloaded " + package.Version + " to " + package.Path);
         }
 
         static void Game(string folder, string zip)
@@ -218,7 +348,7 @@ namespace RacerQuestSetup
                     await Task.Delay(1600);
                     Require(((ProgressBar)window.FindName("WorkBar")).Value > 0.4, "copy progress moves");
                     save("5-copying");
-                    await Until(() => text("ResultTitle").Contains("on your headset"), "finished");
+                    await Until(() => text("ResultTitle") == "RacerQuest 9.8.7 is on your headset", "finished");
                     save("6-finished");
                     click(button("TidyButton"));
                     await Until(() => text("ResultText").Contains("removed"), "tidied");
@@ -238,7 +368,8 @@ namespace RacerQuestSetup
         {
             try
             {
-                if (args[0] == "logic") Logic(args[1]);
+                if (args[0] == "logic") { Releases(Path.Combine(args[1], "releases")); Logic(args[1]); }
+                else if (args[0] == "download") Download(args[1]);
                 else if (args[0] == "game") Game(args[1], args[2]);
                 else if (args[0] == "screens") Screens(args[1], args[2]);
                 else if (args[0] == "find")

@@ -41,6 +41,7 @@
 #include "controller_annotations.hpp"
 #include "race_field.hpp"
 #include "race_radar_art.hpp"
+#include "race_hud_art.hpp"
 #include "race_action_latch.hpp"
 #include "race_voice.hpp"
 #include "shop_audio.hpp"
@@ -136,11 +137,11 @@ struct Settings : VrEnhancements {
     bool raceAntialiasing = true;
     std::array<CockpitSeatCalibration, 23> cockpitSeats{};
 };
-static constexpr int menuRows = 87;
+static constexpr int menuRows = 88;
 static constexpr const char *tiltCurveNames[] = {"linear", "progressive", "strong curve"};
 static constexpr const char *rideNames[] = {"off", "low", "medium", "high"};
 static constexpr const char *steeringNames[] = {"thumbstick", "left wrist twist", "right wrist twist",
-                                                "both wrists twist", "tip difference"};
+                                                "both wrists twist", "tip difference", "wheel (both hands)"};
 struct PreparedTrack {
     CinematicCatalog cinematics;
     std::optional<CareerSave> career;
@@ -179,6 +180,7 @@ struct PreparedTrack {
     std::array<std::string, 23> pilotNames;
     Mesh instruments;
     std::shared_ptr<const RadarArtwork> radarArt;
+    std::shared_ptr<const RaceHudArtwork> raceHudArt;
     std::shared_ptr<const Route> radarRoute;
     std::unique_ptr<CollisionWorld> collision;
     std::unique_ptr<PracticeVehicle> vehicle;
@@ -941,7 +943,7 @@ class App {
 #else
         static const std::array<std::vector<int>, 10> pages{{{0, 26, 27, 28, 82, 75},
 #endif
-                                                            {5, 31, 50, 51, 52, 53, 86, 72, 73, 59, 62, 63, 64, 65, 16, 22, 74, 56, 54, 30},
+                                                            {5, 31, 50, 51, 52, 53, 86, 72, 73, 59, 87, 62, 63, 64, 65, 16, 22, 74, 56, 54, 30},
                                                             {12, 13, 14, 15, 77, 30},
                                                             {17, 18, 30},
                                                             {1, 33, 49, 30},{70,71,35,37},{70,71,39,37},{40},{43,37},{30,76}}};
@@ -1195,6 +1197,22 @@ class App {
     GLuint radarTexture=0;
     GpuMesh radarMesh;
     Vec3 radarLocalEye{};
+    std::shared_ptr<const RaceHudArtwork> raceHudArt,stagedRaceHudArt;
+    RaceHudState raceHudState;
+    std::array<float,6> raceHudDamage{};
+    unsigned raceHudHits=0,raceHudCount=0;
+    float raceHudBlink=0;
+    std::vector<Vertex> raceHudVertices;
+    GLuint raceHudTexture=0;
+    GpuMesh raceHudMesh,raceHudMapMesh;
+    bool raceHudSelected() const {return settings.originalHud()&&raceHudArt&&raceHudTexture;}
+    bool raceHudVisible() const {
+        return raceHudSelected()&&loaded&&driving&&!menu&&vehicle&&!gridIntroduction.active&&
+            !(timedDriving&&vehicle->race().finished())&&(!fieldRacing||raceFieldReady());
+    }
+    void resetRaceHud();
+    void updateRaceHud(float dt);
+    void drawRaceHud(const Mat4 &localPV);
     std::string radarKey() const {return dashboardKey()+":"+std::to_string(settings.raceRadarMode());}
     bool pollRadar();
     void updateRadar(float dt, Vec3 seatPosition);
@@ -1235,17 +1253,40 @@ class App {
     std::array<GpuMesh, 2> controllerModelMeshes;
     GLint glossLocation=-1,glossHalfLocation=-1;
     PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC attachSmooth=nullptr;
+    PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC smoothStorage=nullptr;
     // Eye textures currently drawn with four samples per pixel, or zero.
     GLuint smoothColour=0,smoothDepth=0;
+    // The race world keeps its four-sample depth here. A multisampled depth
+    // texture is not reliably written back, which let the sun shine through walls.
+    GLuint smoothWorldDepth=0,smoothCopy=0;
+    int smoothWidth=0,smoothHeight=0;
+    bool smoothWorld=false; // This eye's world was drawn into smoothWorldDepth.
+    bool beginSmoothWorld(GLuint colour,GLuint depth,int width,int height) {
+        smoothColour=smoothDepth=0;smoothWorld=false;
+        if (!attachSmooth) return false;
+        if (width>smoothWidth||height>smoothHeight) {
+            if (!smoothWorldDepth) glGenRenderbuffers(1,&smoothWorldDepth);
+            if (!smoothCopy) glGenFramebuffers(1,&smoothCopy);
+            smoothWidth=std::max(width,smoothWidth);smoothHeight=std::max(height,smoothHeight);
+            glBindRenderbuffer(GL_RENDERBUFFER,smoothWorldDepth);
+            smoothStorage(GL_RENDERBUFFER,4,GL_DEPTH_COMPONENT24,smoothWidth,smoothHeight);
+            glBindRenderbuffer(GL_RENDERBUFFER,0);
+        }
+        smoothWorld=true;
+        return smoothEye(colour,depth);
+    }
     bool smoothEye(GLuint colour,GLuint depth) {
         if (!attachSmooth) return false;
         if (smoothColour) return true;
         attachSmooth(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,colour,0,4);
-        attachSmooth(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,depth,0,4);
+        if (smoothWorld)
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,smoothWorldDepth);
+        else
+            attachSmooth(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,depth,0,4);
         smoothColour=colour;smoothDepth=depth;
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE) return true;
         LOG("SMOOTHING unavailable");
-        attachSmooth=nullptr;
+        attachSmooth=nullptr;smoothWorld=false;
         resolveEye();
         return false;
     }
@@ -1253,6 +1294,15 @@ class App {
     // so it must hold the finished scene before they run.
     void resolveEye() {
         if (!smoothColour) return;
+        if (smoothWorld) {
+            GLint eye=0,area[4];
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&eye);glGetIntegerv(GL_VIEWPORT,area);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,smoothCopy);
+            glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,smoothDepth,0);
+            glBlitFramebuffer(0,0,area[2],area[3],0,0,area[2],area[3],GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+            glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,0,0);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(eye));
+        }
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,smoothColour,0);
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,smoothDepth,0);
         smoothColour=smoothDepth=0;
@@ -1512,7 +1562,7 @@ class App {
                 int mode;
                 float range;
                 if (f >> mode >> range && std::isfinite(range)) {
-                    s.steeringMode = std::clamp(mode, 0, 4);
+                    s.steeringMode = std::clamp(mode, 0, 5);
                     s.tiltRange = std::clamp(range, 15.f, 60.f);
                 }
                 int smoothing;
@@ -1571,6 +1621,9 @@ class App {
                 optionalBool("show_radar_v1", s.showRadar);
                 optionalBool("left_handed_v1", s.leftHanded);
                 optionalBool("race_antialiasing_v1", s.raceAntialiasing);
+                std::string displayTag; int display;
+                if (f >> displayTag >> display && displayTag == "race_display_v1" && display >= 0 && display <= 2)
+                    s.raceDisplay = display;
                 // Consume legacy fields above to preserve subsequent saved preferences.
                 s.enhancements = true;
                 s.rivalHeadphones = true;
@@ -1605,6 +1658,7 @@ class App {
             f << " controller_models_v1 " << int(settings.controllerModels) << " show_radar_v1 " << int(settings.showRadar);
             f << " left_handed_v1 " << int(settings.leftHanded);
             f << " race_antialiasing_v1 " << int(settings.raceAntialiasing);
+            f << " race_display_v1 " << settings.raceDisplay;
             f.flush();
             if (!f)
                 return false;
@@ -1667,6 +1721,9 @@ class App {
         if (extensions && std::strstr(extensions,"GL_EXT_multisampled_render_to_texture2"))
             attachSmooth=reinterpret_cast<PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC>(
                 eglGetProcAddress("glFramebufferTexture2DMultisampleEXT"));
+        smoothStorage=reinterpret_cast<PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC>(
+            eglGetProcAddress("glRenderbufferStorageMultisampleEXT"));
+        if (!smoothStorage) attachSmooth=nullptr;
         LOG("SMOOTHING samples=%d",attachSmooth?4:1);
         shaderProgram = program();
         glUseProgram(shaderProgram);
@@ -1704,6 +1761,8 @@ class App {
         originalHubBase=uploadTexture(Texture{},false);originalHubHighlight=uploadTexture(Texture{},false);
         dashboardTexture = uploadTexture(renderDashboard(DashboardState{}));
         radarTexture = uploadTexture(emptyRadarTexture());
+        raceHudMesh = upload(raceHudBuffer());raceHudMesh.count=0;
+        raceHudMapMesh = upload(rq::raceHudMapMesh());
         Mesh panel;
         panel.vertices = {{{-.85f, -.85f, 0}, 0, 1},
                           {{.85f, -.85f, 0}, 1, 1},
@@ -2136,7 +2195,7 @@ class App {
         return false;
     }
     void draw(const GpuMesh &m, GLuint texture, const Mat4 &matrix, const Mat4 &world = {},bool forceDepth=false,bool mirroredFaces=false) {
-        fog.apply((weatherPart.meshes.empty()||&m!=&weatherPart.meshes[0]) && &m != &panelMesh && &m != &dashboardMesh && &m != &radarMesh && &m != &seatGripMesh &&
+        fog.apply((weatherPart.meshes.empty()||&m!=&weatherPart.meshes[0]) && &m != &panelMesh && &m != &dashboardMesh && &m != &radarMesh && &m != &raceHudMesh && &m != &raceHudMapMesh && &m != &seatGripMesh &&
                   &m != &menuPointerMesh && !controllerVisualMesh(m));
         lighting.apply(m, world);
         if (m.textureMirror != lastTextureMirror) {
@@ -2424,6 +2483,8 @@ class App {
             destroy(menuPointerMesh);
             destroy(dashboardMesh);
             destroy(radarMesh);
+            destroy(raceHudMesh);
+            destroy(raceHudMapMesh);
             for (auto &model : controllerModelMeshes) destroy(model);
             glDeleteTextures(GLsizei(controllerModelTextures.size()), controllerModelTextures.data());
             for (auto &annotations : controllerAnnotations) {
@@ -2440,6 +2501,7 @@ class App {
             glDeleteTextures(1, &frontendDealTexture);
             glDeleteTextures(1, &dashboardTexture);
             glDeleteTextures(1, &radarTexture);
+            glDeleteTextures(1, &raceHudTexture);
             glDeleteTextures(1, &white);
             glDeleteProgram(shaderProgram);
             sunRenderer.clear();
@@ -2725,6 +2787,7 @@ void App::resetPosition() {
     performanceMinimumFPS=0;performanceWindows=performanceMisses=0;
     ++dashboardGeneration;
     radarPublished=false;radarAlpha=0;radarClock=0;radarRandom={0x44ff30};
+    resetRaceHud();
     finishSnapshot.reset();finishConfirmRemaining=-1;finishConfirmFirst=finishConfirmActive=false;clearFinishAssets();
     unlockActive=unlockPresented=false;resultsUnlockedPilot=-1;clearUnlockAssets();
     ceremonyActive=false;clearCeremonyAssets();
@@ -2953,7 +3016,7 @@ void App::discardStagedTrack() {
     stagedPodCables = {};
     destroy(stagedDashboardMesh);
     stagedInstruments = {};
-    stagedRadarArt.reset();stagedRadarRoute.reset();
+    stagedRadarArt.reset();stagedRadarRoute.reset();stagedRaceHudArt.reset();
     stagedVoiceAssets.reset();
     for (auto &part : stagedPodParts)
         part.clear();
@@ -4108,6 +4171,7 @@ void App::maybeLoad() {
             stagedPilotNames = std::move(ready.pilotNames);
             stagedInstruments = std::move(ready.instruments);
             stagedRadarArt=std::move(ready.radarArt);stagedRadarRoute=std::move(ready.radarRoute);
+            stagedRaceHudArt=std::move(ready.raceHudArt);
             stagedRaceField = std::move(ready.field);
             stagedOpponents = std::move(ready.opponents);
             stagedRaceError = std::move(ready.raceError);
@@ -4212,6 +4276,9 @@ void App::maybeLoad() {
                     ready.instruments = preparePlayerCockpit(ready.pod, pilot);
                     ready.radarArt=std::make_shared<RadarArtwork>(loadOriginalRadarArtwork(executable,dir+"/out_spriteblock.bin"));
                     ready.radarRoute=std::make_shared<Route>(ready.track.route);
+                    // Optional artwork: an unusual game copy keeps the cockpit dashboard.
+                    try {ready.raceHudArt=std::make_shared<RaceHudArtwork>(loadRaceHudArtwork(executable,dir+"/out_spriteblock.bin"));}
+                    catch(const std::exception &e){LOG("RACE_HUD_UNAVAILABLE %s",e.what());}
                     auto course = readCourseRaceInfo(executable, entry.model, entry.spline);
                     ready.sunRules=readSunFlareRules(executable);
                     ready.courseSuns=originalCourseSuns(ready.sunRules,course.planet,course.track);
@@ -4437,6 +4504,8 @@ void App::maybeLoad() {
         destroy(dashboardMesh);
         std::swap(dashboardMesh, stagedDashboardMesh);
         radarArt=std::move(stagedRadarArt);radarRoute=std::move(stagedRadarRoute);
+        raceHudArt=std::move(stagedRaceHudArt);
+        glDeleteTextures(1,&raceHudTexture);raceHudTexture=raceHudArt?uploadTexture(raceHudArt->atlas):0;
         const Vec3 radarEye=seatedEye+podMotion.layout.cockpitOffset-podMotion.restOffsets[2];
         radarLocalEye=gameToVR(radarEye+Vec3{0,0,seatLift});
         destroy(radarMesh);radarMesh=upload(radarCockpitMesh(radarEye,seatLift));radarPublished=false;
@@ -6244,8 +6313,8 @@ void App::change(int direction, bool activate) {
     }
     if (!activate && selected != 79 && selected != 80 && selected != 77 && (selected == 0 || selected == 1 || selected == 9 || 
                       selected == 23 || selected == 24 || (selected >= 26 && selected != 54 &&
-                       selected != 74 && selected != 56 && selected != 59 && selected != 72 &&
-                       (selected < 62 || selected > 65)) || (selected>=66 && selected!=72 && selected!=74 && selected!=86)))
+                       selected != 74 && selected != 56 && selected != 59 && selected != 72 && selected != 87 &&
+                       (selected < 62 || selected > 65)) || (selected>=66 && selected!=72 && selected!=74 && selected!=86 && selected!=87)))
         return;
     if (pendingCareerSave && selected != 23) {
         status = "Career save pending; open Tournament to retry.";
@@ -6347,6 +6416,13 @@ void App::change(int direction, bool activate) {
         status=settings.raceAntialiasing
             ? "Smooths jagged and shimmering edges in races. Turn off if races stutter."
             : "Race edges are not smoothed. Menus are always smoothed.";
+        break;
+    case 87:
+        settings.raceDisplay=(settings.raceDisplay+(direction<0?2:1))%3;
+        resetRaceHud();
+        status=settings.raceDisplay==0?"Instruments on the cockpit dashboard only."
+            :settings.raceDisplay==1?"The original race HUD, in every race view. Replaces the dashboard."
+            :"The original race HUD, plus the cockpit dashboard.";
         break;
     case 72:
         settings.controllerModels=!settings.controllerModels;
@@ -6462,10 +6538,12 @@ void App::change(int direction, bool activate) {
                                 : "Free exploration";
         break;
     case 12:
-        settings.steeringMode = (settings.steeringMode + direction + 5) % 5;
+        settings.steeringMode = (settings.steeringMode + direction + 6) % 6;
         tiltSteering.reset();
         status = settings.steeringMode == 4
                      ? "Resume with tips comfortably forward. Raise right tip: left turn; left tip: right turn."
+                 : settings.steeringMode == 5
+                     ? "Hold a big steering wheel in both hands and turn it. Hands level: straight ahead."
                      : "Hold hands comfortably; resume sets tilt center. Meta button recenters the view.";
         break;
     case 13:
@@ -6613,18 +6691,24 @@ bool App::tiltInput(float dt, XrTime time, float &value) {
     constexpr XrSpaceLocationFlags required =
         XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
     for (int hand = 0; hand < 2; ++hand) {
-        if (settings.steeringMode != 4 && !(settings.steeringMode & (1 << hand)))
+        const bool wheel = settings.steeringMode == 5;
+        if (!wheel && settings.steeringMode != 4 && !(settings.steeringMode & (1 << hand)))
             continue;
+        // A wheel has a real left and right side, whichever hand has the throttle.
+        const int physical = wheel ? hand : settings.mappedHand(hand);
         XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
         info.action = aim;
-        info.subactionPath = hands[settings.mappedHand(hand)];
+        info.subactionPath = hands[physical];
         XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
         XR(xrGetActionStatePose(session, &info, &state));
         XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
-        XrSpace space = handSpaces[settings.mappedHand(hand)];
+        XrSpace space = wheel ? steeringSpaces[physical] : handSpaces[physical];
+        // The headset keeps estimating a hand that briefly leaves its cameras,
+        // such as one held low in the lap. Steer on that rather than pausing.
+        const XrSpaceLocationFlags needed = required | (wheel ? XR_SPACE_LOCATION_POSITION_VALID_BIT : 0);
         if (state.isActive && XR_SUCCEEDED(xrLocateSpace(space, local, time, &location)) &&
-            (location.locationFlags & required) == required) {
-            poses[hand] = pose(location.pose);
+            (location.locationFlags & needed) == needed) {
+            poses[hand] = wheel ? inverseRigid(drivingTrackingOrigin) * pose(location.pose) : pose(location.pose);
             tracked[hand] = true;
         }
     }
@@ -7374,10 +7458,11 @@ std::string App::panelText() {
                                           : driving      ? "practice"
                                                          : "free exploration");
     labels[12] = std::string("Steering: ") + steeringNames[settings.physicalSteering()];
-    labels[13] = std::string(settings.steeringMode == 4 ? "Full lock tip difference: " : "Tilt full lock: ") +
+    const std::string steeringKind = settings.steeringMode == 5 ? "Wheel" : "Tilt";
+    labels[13] = (settings.steeringMode == 4 ? "Full lock tip difference: " : steeringKind + " full lock: ") +
                  std::to_string(int(settings.tiltRange)) + " degrees";
-    labels[14] = std::string("Tilt response: ") + tiltCurveNames[settings.tiltCurve];
-    labels[15] = "Tilt dead zone: " + std::to_string(int(settings.tiltDeadZone)) + " degrees";
+    labels[14] = steeringKind + " response: " + tiltCurveNames[settings.tiltCurve];
+    labels[15] = steeringKind + " dead zone: " + std::to_string(int(settings.tiltDeadZone)) + " degrees";
     labels[16] = std::string("Ride smoothing: ") + rideNames[settings.rideSmoothing];
     labels[17] = "Effects volume: " + std::to_string(int(std::round(settings.effectsVolume * 100))) + "%";
     labels[18] = "Music volume: " + std::to_string(int(std::round(settings.musicVolume * 100))) + "%";
@@ -7406,6 +7491,8 @@ std::string App::panelText() {
 
     labels[73] = std::string("Free roam: ")+(freeRoam?"on (race paused)":"off");
     labels[86] = std::string("Race antialiasing: ")+(settings.raceAntialiasing?"on":"off");
+    static constexpr const char *displayNames[] = {"dashboard", "original HUD", "both"};
+    labels[87] = std::string("Race display: ") + displayNames[settings.raceDisplay];
     labels[72] = std::string("Animated controller models: ")+(settings.controllerModels?"shown":"hidden");
     labels[26] = "VR settings";
     labels[27] = "Controls";
@@ -7446,6 +7533,7 @@ std::string App::panelText() {
     if ((!titleSettings && !pauseSettings && menuPage == 0) || menuPage == 2) {
         s << ((driving || menuPage == 2)
                   ? (settings.steeringMode == 4 ? (settings.leftHanded ? "Raise left tip: left | right tip: right | LT: throttle\n" : "Raise right tip: left | left tip: right | RT: throttle\n")
+                     : settings.steeringMode == 5 ? (settings.leftHanded ? "Turn a big steering wheel with both hands | LT: throttle\n" : "Turn a big steering wheel with both hands | RT: throttle\n")
                      : settings.steeringMode    ? "Point forward and twist your wrists. Resume relaxed to center\n"
                                                 : (settings.leftHanded ? "Drive: LT throttle | RT brake | right stick steer\n" : "Drive: RT throttle | LT brake | left stick steer\n"))
                   : "Explore: sticks move / turn\n");
@@ -7454,7 +7542,9 @@ std::string App::panelText() {
               << (settings.leftHanded ? "Left stick left/right: slide turn | up/down: pitch\n" : "Right stick left/right: slide turn | up/down: pitch\n")
               << (settings.leftHanded ? "Hold R grip: roll left | Hold B: roll right\n" : "Hold L grip: roll left | Hold Y: roll right\n")
               << (settings.leftHanded ? "Click left stick: taunt (Sebulba: flame attack)\n" : "Click right stick: taunt (Sebulba: flame attack)\n");
-        if (menuPage == 2 && settings.steeringMode)
+        if (menuPage == 2 && settings.steeringMode == 5)
+            s << "Hands level: straight ahead. No need to twist your wrists.\nMeta button: recenter view and wheel.\n";
+        else if (menuPage == 2 && settings.steeringMode)
             s << (settings.leftHanded ? "Resume with controllers comfortably forward to set neutral.\nMeta button: recenter view. B does not recenter.\n" : "Resume with controllers comfortably forward to set neutral.\nMeta button: recenter view. Y does not recenter.\n");
         if (menuPage == 2) {
             const unsigned buttonStep = previousTime > 0 ? unsigned(previousTime / 1500000000LL) : 0;
@@ -7752,6 +7842,58 @@ bool App::pollRadar() {
         glTexSubImage2D(GL_TEXTURE_2D,0,0,0,image.width,image.height,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
         glGenerateMipmap(GL_TEXTURE_2D);radarPublished=true;return true;
     }catch(const std::exception &e){LOG("RADAR_FAILED %s",e.what());return false;}
+}
+void App::resetRaceHud() {
+    raceHudState={};raceHudState.random={0x460950};raceHudCount=0;raceHudBlink=0;
+    raceHudHits=vehicle?vehicle->damageEvents:0;
+    if(vehicle)raceHudDamage=vehicle->damageState().damage;else raceHudDamage.fill(0);
+}
+void App::updateRaceHud(float dt) {
+    raceHudCount=0;
+    if(!raceHudVisible())return;
+    const auto &speed=vehicle->motionState().speed;
+    const auto &heat=vehicle->heatState();const auto &damage=vehicle->damageState();const auto &charge=vehicle->chargeState();
+    RaceHudInput in;in.dt=dt;
+    // The original blinks on every frame. Five steps a second stays below three
+    // flashes a second and looks the same at every headset refresh rate.
+    raceHudBlink+=dt;in.blink=raceHudBlink>=.2f;if(in.blink)raceHudBlink=std::fmod(raceHudBlink,.2f);
+    in.flags0=speed.flags0;in.flags1=speed.flags1;in.boostStage=charge.stage;in.boostCharge=charge.timer;
+    in.temperature=heat.temperature;in.speed=vehicle->speed;in.maxSpeed=vehicle->maximumSpeed();
+    const bool hit=vehicle->damageEvents>raceHudHits;raceHudHits=vehicle->damageEvents;
+    if(hit)raceHudState.hitFlash=1;
+    for(unsigned i=0;i<6;++i) {
+        auto &status=raceHudState.status[i];in.damage[i]=damage.damage[i];
+        status=(status&3)|(heat.engineStatus[i]&~3u);
+        if(hit&&damage.damage[i]>raceHudDamage[i])status|=1;
+        raceHudDamage[i]=damage.damage[i];
+    }
+    in.boostHint=courseAudio.planet==0&&courseAudio.track==0;in.position=1;
+    if(timedDriving) {
+        const auto &race=vehicle->race();const auto &laps=race.score.lapTimes;
+        in.laps=race.lapCount;in.completed=std::clamp(race.score.completedLaps,0,std::min(in.laps,int(laps.size()))-1);
+        in.totalTime=race.score.totalTime;in.currentLap=laps[in.completed];
+        in.lastLap=in.completed?laps[in.completed-1]:0;in.bestLap=race.bestLap;
+        if(fieldRacing){in.position=raceField->results()[raceField->localIndex()].rank;in.racers=int(raceField->size());}
+    }
+    auto frame=advanceRaceHud(raceHudState,in,raceHudArt->labels);
+    if(!timedDriving) { // Practice has no laps, clock or places.
+        frame.texts.erase(std::remove_if(frame.texts.begin(),frame.texts.end(),[](const auto &t){return t.y<=48;}),frame.texts.end());
+        frame.sprites.erase(std::remove_if(frame.sprites.begin(),frame.sprites.end(),[](const auto &s){return s.y<=35;}),frame.sprites.end());
+    }
+    raceHudCount=buildRaceHudVertices(*raceHudArt,frame,raceHudState,raceHudVertices);
+    raceHudMesh.count=GLsizei(raceHudCount*6);
+    glBindBuffer(GL_ARRAY_BUFFER,raceHudMesh.vbo);
+    glBufferData(GL_ARRAY_BUFFER,raceHudQuads*4*sizeof(Vertex),nullptr,GL_DYNAMIC_DRAW);
+    glBufferSubData(GL_ARRAY_BUFFER,0,raceHudVertices.size()*sizeof(Vertex),raceHudVertices.data());
+}
+void App::drawRaceHud(const Mat4 &localPV) {
+    if(!raceHudCount||!raceHudVisible())return;
+    // Fixed to the recentred seat, not the head, and shared by every race view.
+    const Mat4 matrix=localPV*drivingTrackingOrigin;
+    const bool depth=glIsEnabled(GL_DEPTH_TEST);glDisable(GL_DEPTH_TEST);
+    if(settings.raceRadarMode()&&radarPublished&&radarAlpha>0)draw(raceHudMapMesh,radarTexture,matrix);
+    draw(raceHudMesh,raceHudTexture,matrix);
+    if(depth)glEnable(GL_DEPTH_TEST);
 }
 void App::updateRadar(float dt, Vec3 seatPosition) {
     pollRadar();
@@ -8519,6 +8661,7 @@ void App::prepareRaceVisuals(float dt,size_t presentationSlot) {
         yaw = view.yaw;
     }
     updateRadar(dt,seat.position);
+    updateRaceHud(dt);
     const auto changed = podCables.update(vehicle->visualTurnRate(), podMotion.parts);
     for (unsigned cable = 0; cable < changed.size(); ++cable)
         if (changed[cable] && cableMeshes[cable].vbo) {
@@ -8801,8 +8944,9 @@ void App::drawRaceWorld(const Mat4 &pv,const Mat4 &camera,const XrFovf &fov,floa
     if (driving && !menu) {
         // Instruments are part of the cockpit: bank, world scale and
         // depth occlusion follow the actual model, independent of the seat.
-        draw(dashboardMesh, dashboardTexture, pv * gameTransformToVR(podMotion.parts[2]));
-        if(!filming&&settings.raceRadarMode()&&radarPublished&&radarAlpha>0&&radarMesh.vao) {
+        if(settings.cockpitDashboard()||!raceHudSelected())
+            draw(dashboardMesh, dashboardTexture, pv * gameTransformToVR(podMotion.parts[2]));
+        if(!filming&&!raceHudSelected()&&settings.raceRadarMode()&&radarPublished&&radarAlpha>0&&radarMesh.vao) {
             // Rebase the cockpit quad on the collision-adjusted rig, before head tracking.
             const Mat4 anchor = settings.raceViewMode()
                 ? followRadarAnchor(position,yaw,radarLocalEye)
@@ -9315,8 +9459,9 @@ void App::frame() {
                 if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                     throw std::runtime_error("Incomplete eye framebuffer");
                 smoothColour=smoothDepth=0;
+                smoothWorld=false;
                 if (settings.raceAntialiasing && !sceneMenuOpen())
-                    smoothEye(e.images[imageIndex].image,e.depth);
+                    beginSmoothWorld(e.images[imageIndex].image,e.depth,e.width,e.height);
                 glViewport(0, 0, width, height);
                 glScissor(0, 0, width, height);
                 glEnable(GL_SCISSOR_TEST);
@@ -9366,6 +9511,7 @@ void App::frame() {
                     drawMenuWorld(eyeViews[i].fov,eye);
                 } else {
                 drawRaceWorld(pv,camera,eyeViews[i].fov,sceneScale,cam,raceBlend,binderTransforms,plumeTransforms,fieldRacing&&raceField?size_t(raceField->localIndex()):0,sceneBrightness);
+                drawRaceHud(localPV);
                 }
 #if RQ_VIDEO_CAPTURE
                 // Capture the real right eye before drawing hands and controller annotations.
@@ -9381,7 +9527,8 @@ void App::frame() {
                         draw(seatGripMesh, white, localPV * guide);
                 }
                 // Draw controllers, lasers and panels with four samples per pixel. The world
-                // and its depth carry over, and sun effects have already read the depth.
+                // and its depth carry over: an antialiased race still has its own depth
+                // buffer, and sun effects have already read their copy.
                 if (menu || (settings.raceAntialiasing && (grips[0] || grips[1])))
                     smoothEye(e.images[imageIndex].image,e.depth);
                 for (int hand = 0; hand < 2; hand++) {

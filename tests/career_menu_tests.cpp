@@ -312,7 +312,7 @@ struct CareerMenuTest {
             a.titleSettings=title;a.menuPage=0;a.selected=26;
             check(a.mainMenuActions()==(title?std::vector<int>{26,27,28,29,82,75,30}:std::vector<int>{0,26,27,28,82,75}),"Incorrect settings categories");
             a.change(1);
-            check(a.menuPage==1&&a.mainMenuActions()==std::vector<int>({5,31,50,51,52,53,86,72,73,59,62,63,64,65,16,22,74,56,54,30}),"Incorrect merged settings");
+            check(a.menuPage==1&&a.mainMenuActions()==std::vector<int>({5,31,50,51,52,53,86,72,73,59,87,62,63,64,65,16,22,74,56,54,30}),"Incorrect merged settings");
             check(a.panelText().find("Align Player Position")!=std::string::npos,"Alignment missing");
             a.selected=30;a.change(1);check(a.menuPage==0&&a.selected==26,"Back lost VR settings");
         }
@@ -426,7 +426,20 @@ struct CareerMenuTest {
             {std::ofstream legacy(path);legacy<<text.substr(0,text.find(" race_antialiasing_v1"));}
             a.settings.leftHanded=false;a.loadSettings();
             check(a.settings.raceAntialiasing&&a.settings.leftHanded,"Earlier settings file lost a preference or the antialiasing default");
-            a.settings.leftHanded=false;a.saveSettings();a.menuPage=page;
+            a.settings.leftHanded=false;a.saveSettings();
+            check(a.settings.raceDisplay==1&&!a.settings.cockpitDashboard()&&a.settings.originalHud(),"Race display did not start on the original HUD");
+            a.selected=87;
+            for(const char *name:{"both","dashboard","original HUD"}) {
+                a.change(1);check(a.panelText().find(std::string("Race display: ")+name)!=std::string::npos,"Race display cycle/label failed");
+            }
+            a.change(-1,false);check(a.settings.raceDisplay==0&&!a.settings.originalHud()&&a.settings.cockpitDashboard(),"Race display left adjustment failed");
+            a.settings.raceDisplay=1;a.loadSettings();check(a.settings.raceDisplay==0,"Race display did not persist");
+            {std::ifstream again(path);text.assign((std::istreambuf_iterator<char>(again)),{});}
+            check(text.find(" race_display_v1 0")!=std::string::npos,"Race display tag missing");
+            {std::ofstream legacy(path);legacy<<text.substr(0,text.find(" race_display_v1"));}
+            const bool smooth=a.settings.raceAntialiasing;a.loadSettings();
+            check(a.settings.raceDisplay==1&&a.settings.raceAntialiasing==smooth,"Earlier settings file changed the race display or lost a preference");
+            a.saveSettings();a.menuPage=page;
         }
         {const std::string path=root+"/vr-settings.txt";std::ifstream old(path);std::string text((std::istreambuf_iterator<char>(old)),{});const auto at=text.find(" rival_doppler_v1");check(at!=std::string::npos,"Doppler tag missing");old.close();std::ofstream legacy(path);legacy<<text.substr(0,at);}
         a.settings.rivalDoppler=false;a.loadSettings();check(a.settings.rivalDoppler,"Pre-Doppler settings lost default");a.saveSettings();
@@ -449,6 +462,21 @@ struct CareerMenuTest {
         check(a.settings.tiltRange == 55, "Settings adjustment failed in submenu");
         a.loadSettings();
         check(a.settings.tiltRange == 55, "Submenu settings were not saved");
+        {
+            // The wheel sits after tip difference, wraps both ways and is saved.
+            const int previous=a.settings.steeringMode;const bool swapped=a.settings.leftHanded;
+            a.settings.steeringMode=4;a.selected=12;a.change(1,false);
+            const auto shown=a.panelText();
+            check(a.settings.steeringMode==5&&shown.find("Steering: wheel (both hands)")!=std::string::npos&&
+                  shown.find("Wheel full lock: 55 degrees")!=std::string::npos&&shown.find("Tilt ")==std::string::npos,
+                  "Wheel steering is missing from Controls");
+            a.settings.steeringMode=0;a.loadSettings();check(a.settings.steeringMode==5,"Wheel steering was not saved");
+            a.settings.leftHanded=true;check(a.settings.physicalSteering()==5,"Left-handed play renamed the wheel");
+            a.settings.leftHanded=swapped;
+            a.change(1,false);check(a.settings.steeringMode==0,"Steering choices do not wrap forward");
+            a.change(-1,false);check(a.settings.steeringMode==5,"Steering choices do not wrap back");
+            a.settings.steeringMode=previous;a.saveSettings();
+        }
         a.leaveSettingsPage();
         std::cout
             << "PASS grouped menu navigation, action confirmation, settings adjustment and persistence\n";

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 #include "racer_data.hpp"
+#include "wheel_steering.hpp"
 #include <array>
 #include <cmath>
 
@@ -64,6 +65,15 @@ inline ControllerGuide controllerGuide(int steeringMode, float phase, unsigned b
         // Alternate which tip rises so the turn direction is unambiguous.
         guide.poses[0] = guide.poses[0] * controllerPitch(bank);
         guide.poses[1] = guide.poses[1] * controllerPitch(-bank);
+    }
+    if (steeringMode == 5) {
+        // Carry both controllers around the rim of one shared wheel, held a
+        // little nearer than the other guides so neither passes behind the panel.
+        const float lean = WheelGrip::leanDegrees * .0174532925f;
+        const Mat4 turn = Mat4::translation({0, -.42f, .4f}) * controllerPitch(lean) *
+                          Mat4::yaw(-movement * .6f) * controllerPitch(-lean);
+        guide.poses[0] = turn * Mat4::translation({-.98f, 0, 0}) * Mat4::yaw(-.18f);
+        guide.poses[1] = turn * Mat4::translation({.98f, 0, 0}) * Mat4::yaw(.18f);
     }
 
     struct ButtonHint { unsigned hand; ControllerButton button; const char *text; };

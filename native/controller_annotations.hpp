@@ -162,6 +162,7 @@ enum class SteeringGuideShape { None, Stick, Roll, Pitch };
 
 inline SteeringGuideShape steeringGuideShape(unsigned hand, int mode) {
     if (mode==4) return SteeringGuideShape::Pitch;
+    if (mode==5) return SteeringGuideShape::None; // Hands move; the controllers need not turn.
     if (mode==0) return hand==0 ? SteeringGuideShape::Stick : SteeringGuideShape::None;
     return (mode & (1<<hand)) ? SteeringGuideShape::Roll : SteeringGuideShape::None;
 }

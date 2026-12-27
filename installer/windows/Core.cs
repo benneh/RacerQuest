@@ -8,6 +8,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Management;
+using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -385,7 +386,200 @@ namespace RacerQuestSetup
     public sealed class InstallOutcome
     {
         public bool AccessGranted, Started, KeptNewerVersion, GameCopied;
+        public string Version; // the release that was downloaded, such as 1.1.0
     }
+
+    public sealed class AppPackage
+    {
+        public string Version, Path;
+    }
+
+    /// <summary>Fetches the newest published RacerQuest from GitHub. It uses the public release
+    /// pages, because GitHub's API refuses a shared internet address after 60 requests an hour.</summary>
+    public sealed class ReleaseDownload
+    {
+        public const string Releases = "https://github.com/benneh/RacerQuest/releases";
+        const string List = "SHA256SUMS.txt";
+        const long ApkLimit = 512L * 1024 * 1024;
+
+        readonly string releases, signer;
+        public ReleaseDownload(string releases, string signer)
+        {
+            this.releases = releases; this.signer = signer;
+            // Older .NET settings leave out the version GitHub requires.
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+        }
+
+        /// <summary>Downloads into the folder, or reuses an unchanged earlier download from it.</summary>
+        public AppPackage Fetch(string folder, Action<double> progress, CancellationToken cancel)
+        {
+            // Settle on one release first, so its files match even if another is published meanwhile.
+            string tag = LatestTag(cancel);
+            string files = releases + "/download/" + Uri.EscapeDataString(tag) + "/";
+            string sums;
+            using (var memory = new MemoryStream())
+            {
+                Download(files + List, memory, 64 * 1024, p => { }, cancel);
+                sums = Encoding.UTF8.GetString(memory.ToArray());
+            }
+            var apks = Regex.Matches(sums, @"^([0-9a-fA-F]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._-]*\.apk)\r?$", RegexOptions.Multiline);
+            if (apks.Count != 1)
+                throw new SetupException("This RacerQuest Setup is too old for the latest release. Download the newest RacerQuest Setup and try again.");
+            string expected = apks[0].Groups[1].Value.ToLowerInvariant(), name = apks[0].Groups[2].Value;
+
+            string path = Path.Combine(folder, name);
+            if (!File.Exists(path) || Sha256(path) != expected)
+            {
+                string part = path + ".part";
+                try
+                {
+                    using (var output = new FileStream(part, FileMode.Create, FileAccess.Write))
+                        Download(files + name, output, ApkLimit, progress, cancel);
+                    if (Sha256(part) != expected) throw new SetupException("The RacerQuest download was damaged. Try again.");
+                    // Android checks the signature itself; this checks whose signature it is.
+                    if (ApkSigner.CertificateSha256(part) != signer)
+                        throw new SetupException("The downloaded app is not signed by RacerQuest's developer, so it was not installed.");
+                    File.Delete(path);
+                    File.Move(part, path);
+                }
+                finally { try { File.Delete(part); } catch (IOException) { } }
+            }
+            progress(1);
+            return new AppPackage { Version = tag.TrimStart('v'), Path = path };
+        }
+
+        string LatestTag(CancellationToken cancel)
+        {
+            string target = "";
+            Request(releases + "/latest", false, cancel, delegate(HttpWebResponse response) { target = response.Headers["Location"] ?? ""; });
+            var match = Regex.Match(target, @"/releases/tag/([^/?#]+)$");
+            if (!match.Success) throw new SetupException("The latest RacerQuest release could not be found on GitHub. Try again later.");
+            return Uri.UnescapeDataString(match.Groups[1].Value);
+        }
+
+        void Download(string address, Stream output, long limit, Action<double> progress, CancellationToken cancel)
+        {
+            Request(address, true, cancel, delegate(HttpWebResponse response)
+            {
+                if (response.ResponseUri.Scheme != new Uri(releases).Scheme) throw new SetupException("The download was redirected to an unsafe address.");
+                long total = response.ContentLength, done = 0;
+                var buffer = new byte[1 << 16];
+                using (var input = response.GetResponseStream())
+                {
+                    int n;
+                    while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        if ((done += n) > limit) throw new SetupException("The RacerQuest download is larger than expected.");
+                        output.Write(buffer, 0, n);
+                        if (total > 0) progress(Math.Min(1, (double)done / total));
+                    }
+                }
+                if (total >= 0 && done != total) throw new WebException("The connection closed early.");
+            });
+        }
+
+        static void Request(string address, bool follow, CancellationToken cancel, Action<HttpWebResponse> read)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var request = (HttpWebRequest)WebRequest.Create(address);
+            request.UserAgent = "RacerQuest-Setup";
+            request.AllowAutoRedirect = follow;
+            request.Timeout = request.ReadWriteTimeout = 30000;
+            try
+            {
+                using (cancel.Register(request.Abort))
+                using (var response = (HttpWebResponse)request.GetResponse()) read(response);
+            }
+            catch (Exception error)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var web = error as WebException;
+                if (web == null && !(error is IOException && error.InnerException is SocketException)) throw;
+                var refused = web == null ? null : web.Response as HttpWebResponse;
+                if (refused != null)
+                    throw new SetupException("GitHub could not provide RacerQuest right now. Try again later.\n\nDetails: " + (int)refused.StatusCode + " " + address);
+                throw new SetupException("RacerQuest could not be downloaded. Check this PC's internet connection and try again.\n\nDetails: " + error.Message);
+            }
+        }
+
+        static string Sha256(string path)
+        {
+            using (var input = File.OpenRead(path))
+            using (var sha = SHA256.Create()) return string.Concat(sha.ComputeHash(input).Select(b => b.ToString("x2")));
+        }
+    }
+
+    /// <summary>Reads whose certificate signed an APK (signature scheme 3). Nothing here proves the
+    /// signature is valid: Android does that, and refuses the app if it is not.</summary>
+    public static class ApkSigner
+    {
+        const uint Scheme3 = 0xf05368c0, Scheme31 = 0x1b93ad61;
+
+        /// <summary>Null when the APK is not signed by exactly one certificate in the way RacerQuest is.</summary>
+        public static string CertificateSha256(string apk)
+        {
+            try
+            {
+                byte[] block = SigningBlock(apk), found = null;
+                for (long at = 0; at < block.Length; )
+                {
+                    long size = BitConverter.ToInt64(block, (int)at);
+                    if (size < 4 || size > block.Length - at - 8) return null;
+                    uint id = BitConverter.ToUInt32(block, (int)at + 8);
+                    // Newer Android versions prefer 3.1, so its signer would be the one that counts.
+                    if (id == Scheme31 || (id == Scheme3 && found != null)) return null;
+                    if (id == Scheme3) found = block.Skip((int)at + 12).Take((int)size - 4).ToArray();
+                    at += 8 + size;
+                }
+                if (found == null) return null;
+                var signers = Parts(Parts(found)[0]);
+                if (signers.Count != 1) return null;
+                var signedData = Parts(Parts(signers[0], 1)[0], 2);
+                using (var sha = SHA256.Create())
+                    return string.Concat(sha.ComputeHash(Parts(signedData[1])[0]).Select(b => b.ToString("x2")));
+            }
+            catch (ArgumentException) { return null; }
+            catch (IOException) { return null; }
+        }
+
+        static byte[] SigningBlock(string apk)
+        {
+            using (var file = File.OpenRead(apk))
+            using (var reader = new BinaryReader(file))
+            {
+                // RacerQuest APKs have no ZIP comment, so the end record is the last 22 bytes.
+                file.Position = Math.Max(0, file.Length - 22);
+                if (reader.ReadUInt32() != 0x06054b50) throw new IOException("No end record");
+                file.Position += 12;
+                long directory = reader.ReadUInt32();
+                if (directory < 32 || directory > file.Length) throw new IOException("No signing block");
+                file.Position = directory - 24;
+                long size = reader.ReadInt64();
+                if (Encoding.ASCII.GetString(reader.ReadBytes(16)) != "APK Sig Block 42" || size < 24 || size > directory - 8 || size > 1 << 24)
+                    throw new IOException("No signing block");
+                file.Position = directory - size;
+                return reader.ReadBytes((int)size - 24);
+            }
+        }
+
+        /// <summary>Splits data into its length-prefixed parts, or only the first few of them.</summary>
+        static List<byte[]> Parts(byte[] data, int most = int.MaxValue)
+        {
+            var parts = new List<byte[]>();
+            for (int at = 0; at < data.Length && parts.Count < most; )
+            {
+                int size = BitConverter.ToInt32(data, at);
+                if (size < 0 || size > data.Length - at - 4) throw new ArgumentException("Damaged signing block");
+                parts.Add(data.Skip(at + 4).Take(size).ToArray());
+                at += 4 + size;
+            }
+            return parts;
+        }
+    }
+
+    /// <summary>Supplies the app: work folder, progress from 0 to 1, cancellation.</summary>
+    public delegate AppPackage AppSource(string folder, Action<double> progress, CancellationToken cancel);
 
     public sealed class Installer
     {
@@ -397,11 +591,11 @@ namespace RacerQuestSetup
         public const string OlderCopies = "RacerQuest older copies";
 
         readonly Adb adb;
-        readonly string apk;
+        readonly AppSource app;
         readonly Func<UsbState> usb;
-        public Installer(Adb adb, string apk, Func<UsbState> usb)
+        public Installer(Adb adb, AppSource app, Func<UsbState> usb)
         {
-            this.adb = adb; this.apk = apk; this.usb = usb;
+            this.adb = adb; this.app = app; this.usb = usb;
         }
 
         public Headset Look(CancellationToken cancel)
@@ -498,6 +692,16 @@ namespace RacerQuestSetup
                 var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(workFolder)));
                 if (drive.AvailableFreeSpace < game + 100L * 1024 * 1024)
                     throw new SetupException("This PC needs about " + Size(game + 100L * 1024 * 1024) + " of free space on drive " + drive.Name + " while installing.");
+            }
+
+            // Before anything on the headset changes, so a failed download leaves it as it was.
+            const string downloading = "Downloading the latest RacerQuest";
+            progress(0.01, downloading);
+            var package = app(workFolder, p => progress(0.01 + 0.07 * p, downloading), cancel);
+            outcome.Version = package.Version;
+
+            if (gameFolder != null)
+            {
                 var older = OtherGameZips(serial, cancel);
                 if (older.Count > 0)
                 {
@@ -506,8 +710,8 @@ namespace RacerQuestSetup
                 }
             }
 
-            progress(0.03, "Installing RacerQuest");
-            InstallApk(serial, outcome, cancel);
+            progress(0.08, "Installing RacerQuest");
+            InstallApk(serial, package.Path, outcome, cancel);
             // The app asks for this same access on first start to find the ZIP in Downloads.
             Shell(serial, 15000, cancel, "appops set --uid " + Package + " MANAGE_EXTERNAL_STORAGE allow");
             outcome.AccessGranted = Regex.IsMatch(
@@ -518,7 +722,7 @@ namespace RacerQuestSetup
                 string zip = Path.Combine(workFolder, "game-" + Guid.NewGuid().ToString("N") + ".zip");
                 try
                 {
-                    GameFiles.Pack(gameFolder, zip, p => progress(0.1 + 0.3 * p, "Preparing your game files"), cancel);
+                    GameFiles.Pack(gameFolder, zip, p => progress(0.12 + 0.28 * p, "Preparing your game files"), cancel);
                     CopyZip(serial, zip, progress, cancel);
                     outcome.GameCopied = true;
                 }
@@ -542,7 +746,7 @@ namespace RacerQuestSetup
 
         public static string Size(long bytes) { return (bytes / 1073741824.0).ToString("0.0") + " GB"; }
 
-        void InstallApk(string serial, InstallOutcome outcome, CancellationToken cancel)
+        void InstallApk(string serial, string apk, InstallOutcome outcome, CancellationToken cancel)
         {
             var result = adb.Run(180000, cancel, "-s", serial, "install", "-r", apk);
             if (result.Exit == 0 && result.Output.Contains("Success")) return;
