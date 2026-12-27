@@ -13,15 +13,13 @@ long double x87Round(long double value) {
 }
 SunFlareRules readSunFlareRules(const std::string &executable) {
     AudioTables t(executable);SunFlareRules r;
-    // These are numeric immediates in the owned overlay setup, not executable
-    // code to run. Keep source-specific positions/scales out of the APK.
-    if(t.u32(0x464210)!=0x1c2444c7)throw std::runtime_error("Unsupported sun overlay setup");
-    const unsigned starts[]{0x464210,0x464249,0x46427d,0x4642b6,0x4642f2,0,0x464348,0};
-    for(unsigned p=0;p<8;++p)if(starts[p]) {
-        const unsigned at=starts[p];r.positions[p]={t.f32(at+4),t.f32(at+12),t.f32(at+20)};r.scales[p]=t.f32(at+28);
-    }
-    r.secondPosition={t.f32(0x4641e3),t.f32(0x4641eb),t.f32(0x4641f3)};
-    r.secondScale=t.f32(0x4641d6);r.dimScale=t.f32(0x46432c);
+    // Positions and scales are immediates in the original overlay setup code, which
+    // Steam's copy protection encrypts. These come from SW_RACER_RE's
+    // swrPlayerHUD_SetupTrackOverlay (AGPL-3.0) and equal the GOG release exactly.
+    r.positions={{{-220,512,260},{278.13f,-121.01f,213.05f},{0,512,230},{278.13f,-121.01f,213.05f},
+        {-144.9f,84,35},{},{-145.08f,69.15f,126.97f},{}}};
+    r.scales={1.2f,.3f,1.2f,1.44f,1.44f,0,.24000001f,0};
+    r.secondPosition={-360,512,200};r.secondScale=.90000004f;r.dimScale=.48000002f;
     r.half=t.f32(0x4ac568);r.one=t.f32(0x4ac57c);r.sizeSlope=t.f32(0x4ac588);r.sizeBase=t.f32(0x4ac58c);
     r.flareAlpha=t.f32(0x4ac590);r.referenceHeight=t.f32(0x4ac594);r.referenceWidth=t.f32(0x4ac598);
     r.occlusionStep=t.f32(0x4ac59c);r.centreScale=t.f32(0x4ac5a0);r.fullAlpha=t.f32(0x4ac5a4);r.inverseAlpha=t.f32(0x4ac5a8);

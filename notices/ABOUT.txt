@@ -1,5 +1,5 @@
 ABOUT & LICENCES
-RacerQuest 1.0.0 | BenHacks
+RacerQuest 1.0.1 | BenHacks
 Copyright 2026 RacerQuest contributors
 Free software under the GNU AGPL v3. You may use, modify and share it under that licence. It comes with no warranty.
 

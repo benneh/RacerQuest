@@ -5,7 +5,9 @@
 #pragma clang fp contract(off)
 namespace rq {
 LightStreakRules readLightStreakRules(const std::string &exe){
-    AudioTables t(exe);return {t.f32(0x4b9578),t.f32(0x4ac5ec),t.f32(0x4ac5f0),t.f32(0x4ac5f4),t.f32(0x4ac5b0),t.f32(0x4ac5f8),t.f32(0x4ac5fc),t.f32(0x463bcc)};
+    AudioTables t(exe);return {t.f32(0x4b9578),t.f32(0x4ac5ec),t.f32(0x4ac5f0),t.f32(0x4ac5f4),t.f32(0x4ac5b0),t.f32(0x4ac5f8),t.f32(0x4ac5fc),
+        // An immediate in original code, which Steam encrypts; value from SW_RACER_RE (AGPL-3.0).
+        10000.f};
 }
 LightStreakRules lightStreakCourseRules(LightStreakRules r,unsigned planet,unsigned course){
     if(planet>=8||course>=4)throw std::invalid_argument("Invalid light-streak course");

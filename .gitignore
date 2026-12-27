@@ -8,3 +8,6 @@
 *.apk
 *.idsig
 __pycache__/
+/installer/windows/build/
+/installer/windows/dist/
+/installer/windows/third-party/

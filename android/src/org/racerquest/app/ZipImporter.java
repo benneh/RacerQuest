@@ -11,7 +11,6 @@ import java.util.zip.*;
 public final class ZipImporter {
     public interface Progress { void update(String status); }
     private static final long TOTAL_LIMIT=3L*1024*1024*1024, FILE_LIMIT=256L*1024*1024;
-    private static final String GOG_MD5="e1fcf50c8de2dbef70e6ad8e09371322";
     static final String[] REQUIRED={"data/lev01/out_modelblock.bin","data/lev01/out_textureblock.bin","data/lev01/out_splineblock.bin","data/lev01/out_spriteblock.bin","data/sounds.map"};
     static String safeName(String value) throws IOException {
         String name=value.replace('\\','/').toLowerCase(Locale.ROOT);
@@ -58,25 +57,19 @@ public final class ZipImporter {
     }
     private static boolean verifiedRecoveryMarker(File root) throws IOException {
         File marker = new File(root, "import.complete"), exe = new File(root, "swep1rcr.exe");
-        byte[] expected = ("RacerQuest import v2\n" + GOG_MD5 + "\n").getBytes("UTF-8");
-        if (!marker.isFile() || marker.length() != expected.length || !exe.isFile() ||
+        if (!marker.isFile() || marker.length() > 256 || !exe.isFile() ||
             exe.length() > FILE_LIMIT ||
             !marker.getCanonicalFile().equals(marker.getAbsoluteFile()) ||
             !exe.getCanonicalFile().equals(exe.getAbsoluteFile())) return false;
-        if (!Arrays.equals(Files.readAllBytes(marker.toPath()), expected)) return false;
-        try {
-            MessageDigest digest = MessageDigest.getInstance("MD5");
-            try (InputStream input = new BufferedInputStream(new FileInputStream(exe))) {
-                byte[] buffer = new byte[64 * 1024];
-                int n;
-                while ((n = input.read(buffer)) != -1) digest.update(buffer, 0, n);
-            }
-            StringBuilder hex = new StringBuilder();
-            for (byte b : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
-            return GOG_MD5.equals(hex.toString());
-        } catch (NoSuchAlgorithmException unavailable) {
-            throw new IOException("Cannot verify previous game import", unavailable);
-        }
+        try { GameExecutable.verify(exe); }
+        catch (IOException unsupported) { return false; }
+        byte[] data = Files.readAllBytes(exe.toPath());
+        // The marker records the exact executable that was verified at import.
+        return Arrays.equals(Files.readAllBytes(marker.toPath()),
+            marker(GameExecutable.digest("MD5", data, 0, data.length)));
+    }
+    private static byte[] marker(String exeHash) throws IOException {
+        return ("RacerQuest import v2\n" + exeHash + "\n").getBytes("UTF-8");
     }
     private static boolean temporaryName(String name, boolean backups) {
         return name.matches((backups ? "game-backup-" : "import-") +
@@ -122,16 +115,17 @@ public final class ZipImporter {
                     try {
                         int n;while((n=zip.read(buf))!=-1){size+=n;total+=n;if(size>FILE_LIMIT||total>TOTAL_LIMIT)throw new IOException("ZIP exceeds supported size");if(output!=null)output.write(buf,0,n);if(digest!=null)digest.update(buf,0,n);if(total>=nextProgress){progress.update("Importing game: "+(total/1048576)+" MB");nextProgress=total+4L*1024*1024;}}
                     }finally{if(output!=null)output.close();}
-                    if(digest!=null){StringBuilder hex=new StringBuilder();for(byte b:digest.digest())hex.append(String.format(Locale.ROOT,"%02x",b&255));exeHash=hex.toString();}
+                    if(digest!=null)exeHash=GameExecutable.hex(digest.digest());
                     zip.closeEntry();if(entries%20==0)progress.update("Importing game: "+(total/1048576)+" MB");
                 }
             }
-            if(!GOG_MD5.equals(exeHash))throw new IOException("This build needs the supported GOG SWEP1RCR.EXE in the ZIP");
+            if(exeHash==null)throw new IOException("SWEP1RCR.EXE is missing from the ZIP");
+            GameExecutable.verify(new File(staging,"swep1rcr.exe"));
             if(gamePrefix==null||!gamePrefix.equals(exePrefix))throw new IOException("Game executable and data must share one folder");
             for(String path:REQUIRED)if(!new File(staging,path).isFile()||new File(staging,path).length()<16)throw new IOException("Missing game file: "+path);
             // Retain the verified executable as read-only source data for pod parameters.
             // Native ARM64 routines consume its tables; no PC machine code runs in the APK.
-            try(FileOutputStream marker=new FileOutputStream(new File(staging,"import.complete"))){marker.write(("RacerQuest import v2\n"+exeHash+"\n").getBytes("UTF-8"));}
+            try(FileOutputStream marker=new FileOutputStream(new File(staging,"import.complete"))){marker.write(marker(exeHash));}
             // Keep the old installation until the replacement is fully validated.
             File destination=new File(files,"game"),backup=new File(files,"game-backup-"+UUID.randomUUID());
             boolean old=destination.exists();if(old&&!destination.renameTo(backup))throw new IOException("Cannot preserve previous import");

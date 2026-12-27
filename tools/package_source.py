@@ -15,6 +15,9 @@ from build import ROOT, BUILD
 SUFFIXES = {".cpp", ".hpp", ".java", ".py", ".xml", ".cmd"}
 TOP = ("CMakeLists.txt", "LICENSE", "THIRD_PARTY.md",
        "dependencies.lock.json", ".clang-format")
+# Named one by one: the folder also holds downloads, build output and an APK.
+INSTALLER = ("App.cs", "Core.cs", "MainWindow.xaml", "app.manifest", "build.ps1",
+             "README.md", "THIRD-PARTY.txt", "tests/FakeAdb.cs", "tests/InstallerTests.cs")
 
 
 def main():
@@ -86,6 +89,8 @@ def main():
                     'generate_grips.py','generate_kemar.py','generate_sanm_tables.py','generate_vima_tables.py'}:
                     continue
                 add(path)
+    for name in INSTALLER:
+        add(ROOT / "installer/windows" / name)
     for asset in sorted((ROOT/"assets/grips").iterdir()):
         if asset.suffix in (".rqcm",".rqct",".txt"):
             add(asset)

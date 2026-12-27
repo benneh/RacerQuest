@@ -7237,7 +7237,7 @@ std::string App::panelText() {
               << (selected == 1 ? "> " : "  ") << "Choose game ZIP manually\n"
               << (selected == 82 ? "> " : "  ") << "About & licences\n"
               << (settings.leftHanded ? "Right stick: select | Point + trigger / X: continue\n" : "Left stick: select | Point + trigger / A: continue\n")
-              << "Use your installed GOG copy, not its installer.\n"
+              << "Use your installed GOG or Steam copy, not its installer.\n"
               << "Keep the headset awake while the game is imported.";
         return setup.str();
     }
