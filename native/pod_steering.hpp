@@ -17,6 +17,9 @@ struct PodSteeringInput {
     int lodDistance = 0;
     uint64_t present = (uint64_t(1) << 60) - 1;
     bool detailed = true;
+    // Shown air brakes for the left and right engines, 0 closed to 1 open, when
+    // the player moves each side separately. Negative follows the pod's turn.
+    std::array<float, 2> airBrakes{-1, -1};
 };
 struct PodSteeringPose {
     std::array<Mat4, 60> transforms;

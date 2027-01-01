@@ -140,6 +140,35 @@ int main(int argc, char **argv) {
                       << " original detailed pod pose cases; history exact; matrix error=" << maxMatrix
                       << " spring error=" << maxSpring << " wobble error=" << maxWobble << '\n';
         }
+        // The cockpit must trail a turning pod by the same angle as the original
+        // does at 30 frames a second, whatever the headset's rate.
+        auto lag = [](float reference, int hz) {
+            PodPoseState state;
+            state.referenceRate = reference;
+            PodPoseInput input;
+            input.motion.flags0 = 2;
+            input.motion.speed = 500;
+            input.motion.present = {{false, false, true, false, false}};
+            input.cockpitOffset = {0, -10, 0};
+            std::array<Mat4, 5> parts;
+            float heading = 0;
+            for (int n = 0; n < hz * 2; ++n) {
+                heading += 1.0471976f / hz;
+                input.body = {};
+                input.body.m[0] = input.body.m[5] = std::cos(heading);
+                input.body.m[1] = std::sin(heading);
+                input.body.m[4] = -input.body.m[1];
+                updateOriginalPodPose(state, parts, input, 1. / hz);
+            }
+            const float difference = heading - std::atan2(-parts[2].m[4], parts[2].m[5]);
+            return std::atan2(std::sin(difference), std::cos(difference)) * 57.29578f;
+        };
+        const float original = lag(0, 30), before = lag(0, 120);
+        for (int hz : {30, 72, 90, 120})
+            if (std::abs(lag(30, hz) - original) > .3f)
+                throw std::runtime_error("Cockpit sway depends on the display rate");
+        std::cout << "PASS cockpit trails a 60 degree/s turn by " << original
+                  << " degrees at every display rate; uncorrected at 120 Hz: " << before << '\n';
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

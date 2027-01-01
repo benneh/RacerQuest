@@ -47,17 +47,39 @@ Mat4 delayedBasis(Mat4 history, const Mat4 &body) {
     setColumn(history, 2, z);
     return history;
 }
+Mat4 trailingBody(PodPoseState &s, const Mat4 &body, double dt) {
+    const unsigned size = unsigned(s.trail.size());
+    const double now = (s.trailCount ? s.trail[s.trailIndex].time : 0) + std::max(dt, 0.);
+    s.trailIndex = (s.trailIndex + 1) % size;
+    s.trail[s.trailIndex] = {body, now};
+    s.trailCount = std::min(s.trailCount + 1, size);
+    const double wanted = now - 5. / s.referenceRate;
+    auto newer = s.trail[s.trailIndex];
+    for (unsigned n = 1; n < s.trailCount; ++n) {
+        const auto &older = s.trail[(s.trailIndex + size - n) % size];
+        if (older.time <= wanted) {
+            const double span = newer.time - older.time;
+            const float blend = span > 0 ? float((wanted - older.time) / span) : 1.f;
+            Mat4 result = older.body;
+            for (unsigned i = 0; i < 12; ++i)
+                result.m[i] += (newer.body.m[i] - older.body.m[i]) * blend;
+            return result;
+        }
+        newer = older;
+    }
+    return newer.body;
+}
 void translateByBody(Mat4 &part, const Mat4 &body, Vec3 offset) {
     translate(part, column(body, 0), offset.x);
     translate(part, column(body, 1), offset.y);
     translate(part, column(body, 2), offset.z);
 }
-void tiltEngines(EngineAnimationState &s, std::array<Mat4, 5> &parts, const EngineAnimationInput &in) {
+void tiltEngines(EngineAnimationState &s, std::array<Mat4, 5> &parts, const EngineAnimationInput &in, double dt, float rate) {
     double target = in.pitch < 0 ? double(in.pitch) * -15.f : 0;
     if (in.speed < 100)
         target = 0;
     const float bank = in.bank * .02222222276031971f;
-    const double tilt = (target - s.tilt) * double(.1f) + s.tilt;
+    const double tilt = (target - s.tilt) * (rate > 0 ? 1. - std::pow(1. - double(.1f), dt * rate) : double(.1f)) + s.tilt;
     s.tilt = float(tilt);
     auto triangle = [](float v) { return v < 0 || v > 2 ? 0.f : v > 1 ? 2.f - v : v; };
     const float angles[] = {float((double(triangle(bank)) * .5 + 1) * tilt),
@@ -123,7 +145,7 @@ Mat4 originalPodPartRotation(const Mat4 &part, float degrees, Vec3 axis) {
     return out;
 }
 void updateOriginalEngineWobble(EngineAnimationState &s, std::array<Mat4, 5> &parts,
-                                const EngineAnimationInput &in, double dt) {
+                                const EngineAnimationInput &in, double dt, float rate) {
     if (!in.detailed)
         return;
     if (!std::isfinite(dt) || ((in.present[3] || in.present[4]) && (!in.present[0] || !in.present[1])))
@@ -163,7 +185,7 @@ void updateOriginalEngineWobble(EngineAnimationState &s, std::array<Mat4, 5> &pa
         translate(parts[3], column(parts[3], 2), float((double(wobble[0]) * 2 + wobble[1]) * .5));
     if (in.present[4])
         translate(parts[4], column(parts[4], 2), float((double(wobble[1]) * 2 + wobble[0]) * .5));
-    tiltEngines(s, parts, in);
+    tiltEngines(s, parts, in, dt, rate);
     spinout(s, parts, in, dt);
     if (!in.sharedBody && in.present[2]) {
         const float limit = std::abs(in.cockpitOffsetY * 1.5f);
@@ -191,11 +213,14 @@ void updateOriginalPodPose(PodPoseState &s, std::array<Mat4, 5> &parts, const Po
     };
     writeHistory();
     Mat4 cockpit = in.body;
+    Mat4 trailing;
+    if (s.referenceRate > 0)
+        trailing = trailingBody(s, in.body, dt);
     if (in.lodDistance <= 75 && !in.motion.sharedBody) {
         // Retail advances twice on the near branch. Its independently blended
         // engine history is unused; engines below retain the current body basis.
         writeHistory();
-        cockpit = delayedBasis(s.history[(s.historyIndex + 18 - 10) % 18], in.body);
+        cockpit = delayedBasis(s.referenceRate > 0 ? trailing : s.history[(s.historyIndex + 18 - 10) % 18], in.body);
     }
     if (in.motion.sharedBody) {
         parts[2] = in.body;
@@ -206,7 +231,8 @@ void updateOriginalPodPose(PodPoseState &s, std::array<Mat4, 5> &parts, const Po
         const Vec3 forward = column(in.body, 1);
         const float projection = float(double(forward.x) * in.gravity.x + double(forward.z) * in.gravity.z +
                                        double(forward.y) * in.gravity.y);
-        translate(cockpit, column(in.body, 2), float((double(projection) - s.gravityProjection) * 50.f));
+        translate(cockpit, column(in.body, 2), float((double(projection) - s.gravityProjection) * 50.f /
+                        (s.referenceRate > 0 && dt > 0 ? dt * s.referenceRate : 1.)));
         s.gravityProjection = projection;
         const Vec3 target = column(cockpit, 3) - bodyPosition;
         Vec3 direction = target - s.springPosition;
@@ -254,6 +280,6 @@ void updateOriginalPodPose(PodPoseState &s, std::array<Mat4, 5> &parts, const Po
     auto motion = in.motion;
     motion.bodyPosition = column(in.body, 3);
     motion.cockpitOffsetY = in.cockpitOffset.y;
-    updateOriginalEngineWobble(s.wobble, parts, motion, dt);
+    updateOriginalEngineWobble(s.wobble, parts, motion, dt, s.referenceRate);
 }
 } // namespace rq

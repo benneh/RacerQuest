@@ -17,6 +17,14 @@ inline void prepareCourseTexture(Texture &texture, uint32_t flags, bool packedMi
     const auto original = std::move(texture.rgba);
     const bool mirrorS = (flags & 0x10000000) != 0, mirrorT = (flags & 0x01000000) != 0;
     texture.mirror = {float(mirrorS), float(mirrorT)};
+    // Packs redraw these twelve block-swapped textures from their scrambled rows, so the
+    // pictures are unusable. Keep the original texture for them.
+    if (packedMip && width % 16 == 0)
+        texture.hd = nullptr;
+    if (texture.hd) {
+        texture.hd->mirrorS = mirrorS;
+        texture.hd->mirrorT = mirrorT;
+    }
     texture.width = width * (mirrorS ? 2 : 1);
     texture.height = height * (mirrorT ? 2 : 1);
     texture.clampS = (flags & 0x20000000) != 0;

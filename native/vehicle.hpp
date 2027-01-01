@@ -31,6 +31,12 @@ struct DrivingInput {
     bool boost = false, repair = false,taunt=false;
     float manualTilt = 0;
     bool slide = false;
+    // Steering is a thumbstick's position, which follows the original's squared
+    // curve, instead of a share of the best turn rate from a motion steering mode.
+    bool stickSteering = false;
+    // Throttle is a trigger's travel, which follows the original's throttle axis,
+    // instead of a share of full thrust.
+    bool analogThrottle = false;
 };
 struct AiDrivingInput {
     AiPacingInput pacing;
@@ -93,6 +99,7 @@ class PracticeVehicle {
     AiPacingState aiPacing;
     float recoveryInvincibility = 0;
     float explosionTimer = 0;
+    double sincePodHit = 1;
     DeathCameraClock deathClock;
     VehicleSoundEvents pendingSounds;
     ExplosionSmokeEvents pendingExplosionSmoke;

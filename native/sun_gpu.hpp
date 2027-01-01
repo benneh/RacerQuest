@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 #include "sun_flare.hpp"
+#include "overlay_visibility.hpp"
 #include <GLES3/gl3.h>
 namespace rq {
 struct SunProjection {float x=0,y=0;bool visible=false;};
 SunProjection projectCourseSun(Vec3 direction,const Mat4 &camera,const Mat4 &projection,bool mirror);
 GLuint createSunDepthTexture(int width,int height);
 class SunGpuRenderer {
-    GLuint program=0,vao=0,art=0,staging=0;
+    GLuint program=0,vao=0,art=0,staging=0,empty=0;
   public:
     SunGpuRenderer()=default;
     ~SunGpuRenderer(){clear();}
@@ -24,6 +25,8 @@ class SunGpuRenderer {
     // Depth is detached only while sampling,and reattached before returning.
     unsigned draw(GLuint depth,int width,int height,const Mat4 &camera,const Mat4 &projection,
         const SunFlareRules &,const std::vector<CourseSun> &,bool mirror,bool paused,
-        bool flaresEnabled,float brightness=1);
+        bool flaresEnabled,float brightness=1,OverlayVisibility *counted=nullptr);
+    // With counted, the previous frame's counts replace the depth texture, this
+    // frame's marks are added, and the current pass and its depth carry on.
 };
 }

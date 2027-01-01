@@ -1826,6 +1826,18 @@ struct FrontendAppTest {
             require(theme.frontendMusicContext&&theme.musicVolume==.37f&&theme.events.count==1&&theme.events.sounds[0].sound==143&&theme.events.sounds[0].loop,"Live title did not route source music143");
             a.titlePage=false;a.titleSettings=true;const auto settings=packet();
             require(settings.events.count==1&&settings.events.sounds[0].sound==143,"Title Settings lost source menu music");
+            {
+                // Adding a texture pack renews the game revision. Options must keep the original menu style.
+                const auto revision=a.gameRevision;const int page=a.menuPage,row=a.selected;const auto assets=a.profileAssets;
+                a.gameRevision+="|hd8|stamp";a.menuPage=4;a.selected=89;a.lastPanel.clear();
+                a.maybeLoadProfileMenu();a.updatePanel();
+                require(a.utilityPanelReady&&a.panelHitRegions.empty()&&a.utilityPanelHitRects.size()==a.mainMenuActions().size()&&a.profileAssets==assets,"Adding HD textures dropped the original options menu");
+                a.showMissingTexturePack();a.updatePanel();
+                require(a.utilityPanelReady&&a.utilityPanelHitRects.size()==4,"Download offer left the original options menu");
+                a.gameRevision=revision;a.menuPage=page;a.selected=row;a.lastPanel.clear();
+                // Draw the title again, as the live loop does on return.
+                a.titlePage=true;a.titleSettings=false;a.updatePanel();a.titlePage=false;a.titleSettings=true;
+            }
             a.titleSettings=false;const auto pause=packet();
             require(!pause.frontendMusicContext&&pause.musicVolume==0&&!pause.events.count&&a.frontendMusic.queued==-1,"Ordinary VR menu retained title theme");
             a.titlePage=true;packet();const auto hidden=packet(false);
@@ -1918,6 +1930,11 @@ struct FrontendAppTest {
             a.lastPanel.clear();a.updatePanel();
             require(a.utilityPanelReady&&a.utilityPanelHitRects.size()==a.mainMenuActions().size()&&a.panelHitRegions.empty(),
                 "Settings child did not use the shared pause-format panel");
+            if(page==0) {
+                const auto sheet=renderFrontendPausePanel(a.profileAssets->fonts,a.panelText()).texture;
+                std::ofstream out(output+"/settings-vr.ppm",std::ios::binary);out<<"P6\n"<<sheet.width<<' '<<sheet.height<<"\n255\n";
+                for(size_t at=0;at<sheet.rgba.size();at+=4)out.write((const char *)&sheet.rgba[at],3);
+            }
             if(page==2) {
                 const float effects=a.settings.effectsVolume;const int direction=effects<.95f?1:-1;
                 a.renderedPanelContext=a.panelContext();

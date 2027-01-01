@@ -136,6 +136,10 @@ RaceHudArtwork loadRaceHudArtwork(const std::string &executable,const std::strin
         Piece piece{slot>=27?decodeRaceHudEngineSprite(asset):id==99?decodeFrontendPortrait(asset):decodeFrontendIntensitySprite(asset,true),true,&art.slots[slot]};
         spreadColour(piece.image);pieces.push_back(std::move(piece));
     }
+    for(unsigned n=0;n<3;++n) { // Original sprite slots 0xa1 to 0xa3.
+        Piece piece{decodeFrontendIntensitySprite(block.asset(19+n,1,0),true),false,&art.countdown[n]};
+        spreadColour(piece.image);pieces.push_back(std::move(piece));
+    }
     std::array<std::set<unsigned char>,7> used;
     auto use=[&](unsigned font,const std::string &text) {
         for(size_t i=0;i<text.size();++i){if(text[i]=='~'){++i;continue;}used[font].insert(static_cast<unsigned char>(text[i]));}
@@ -188,12 +192,22 @@ unsigned buildRaceHudVertices(const RaceHudArtwork &art,const RaceHudFrame &fram
         else b.image(image,float(s.x),float(s.y),s.sx,s.sy,s.slot==10||(s.slot>=30&&s.slot<=32),s.colour,
                      s.slot==13); // This band ran off both sides of the original screen.
     }
-    for(const auto &t:frame.texts){b.place(t.y<=70,float(t.x));b.text(t);} // Includes the new record and final lap messages.
+    for(const auto &t:frame.texts){b.place(t.y<=70,float(t.x));b.text(t);} // Includes the new record message.
     return b.quads;
 }
-Mesh raceHudBuffer() {
-    Mesh mesh;mesh.vertices.resize(raceHudQuads*4);mesh.indices.reserve(raceHudQuads*6);
-    for(unsigned q=0;q<raceHudQuads;++q)for(unsigned i:{0u,1u,2u,0u,2u,3u})mesh.indices.push_back(q*4+i);
+unsigned buildRaceCountdownVertices(const RaceHudArtwork &art,const RaceCountdownSymbol &symbol,std::vector<Vertex> &out) {
+    out.clear();if(symbol.number<1||symbol.number>3)return 0;
+    Builder b{art,out};const auto &image=art.countdown[size_t(symbol.number-1)];
+    // The original draws it centred on 160,100.
+    b.image(image,160-image.width*symbol.size*.5f,100-image.height*symbol.size*.5f,symbol.size,symbol.size,false,symbol.colour);
+    return b.quads;
+}
+unsigned buildRaceMessageVertices(const RaceHudArtwork &art,const RaceHudText &message,std::vector<Vertex> &out) {
+    out.clear();Builder b{art,out};b.text(message);return b.quads; // At its original place, not on the bar.
+}
+Mesh raceHudBuffer(unsigned quads) {
+    Mesh mesh;mesh.vertices.resize(quads*4);mesh.indices.reserve(quads*6);
+    for(unsigned q=0;q<quads;++q)for(unsigned i:{0u,1u,2u,0u,2u,3u})mesh.indices.push_back(q*4+i);
     mesh.translucent=true;return mesh;
 }
 Mesh raceHudMapMesh() {

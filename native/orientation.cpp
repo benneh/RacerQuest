@@ -104,20 +104,33 @@ void calculateOriginalTilt(OrientationState &s, const PodStats &stats, Vec3 norm
     if (magnet)
         target.z = std::clamp(target.z, -85.f, 85.f);
     float pitchDelta = target.y - angles.y;
-    pitchDelta *= target.y < angles.y ? .33333334f : .5f;
-    float bankDelta = (target.z - angles.z) * .125f;
+    float pitchGain = target.y < angles.y ? .33333334f : .5f, bankGain = .125f;
+    float nearGround = 1;
     if (!(s.flags0 & 0x4000000)) {
         float blend = (hi - ground) / (hi - lo);
         if (blend <= 0) {
-            bankDelta = angles.z * -.125f;
+            nearGround = 0;
             pitchDelta = angles.y > -37 ? float(dt * -22) : 0;
             if (s.pitch < 0 && angles.y < -10)
                 pitchDelta = float(pitchDelta - dt * s.pitch * 20);
-        } else if (blend < 1) {
-            pitchDelta *= blend;
-            bankDelta *= blend;
-        }
+        } else if (blend < 1)
+            nearGround = blend;
     }
+    float bankDelta;
+    if (s.referenceRate > 0) {
+        bankDelta = nearGround > 0 ? (target.z - angles.z) * (1 - keepOriginalFrame(1 - bankGain * nearGround, dt, s.referenceRate))
+                                   : angles.z * (keepOriginalFrame(1 - bankGain, dt, s.referenceRate) - 1);
+        if (nearGround > 0)
+            pitchDelta *= 1 - keepOriginalFrame(1 - pitchGain * nearGround, dt, s.referenceRate);
+    } else if (nearGround > 0) {
+        pitchDelta *= pitchGain;
+        bankDelta = (target.z - angles.z) * bankGain;
+        if (nearGround < 1) {
+            pitchDelta *= nearGround;
+            bankDelta *= nearGround;
+        }
+    } else
+        bankDelta = angles.z * -bankGain;
     angles.y += pitchDelta;
     angles.z += bankDelta;
     if (!magnet) {
@@ -128,7 +141,10 @@ void calculateOriginalTilt(OrientationState &s, const PodStats &stats, Vec3 norm
         s.tiltTarget = float(s.tiltTarget - (targetBank - s.tiltTarget) * dt * -5);
         angles.z -= (s.tiltTarget - prior) * .2f;
         if (s.manualTilt != 0)
-            angles.z = (s.manualTilt * 80 - angles.z) * std::abs(s.manualTilt) + angles.z;
+            angles.z = (s.manualTilt * 80 - angles.z) *
+                           (s.referenceRate > 0 ? 1 - keepOriginalFrame(1 - std::abs(s.manualTilt), dt, s.referenceRate)
+                                                : std::abs(s.manualTilt)) +
+                       angles.z;
     }
     s.tiltAngle = angles.z;
 }

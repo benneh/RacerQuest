@@ -3,6 +3,7 @@
 #include "course_environment.hpp"
 #include "collision_filter.hpp"
 #include "course_material.hpp"
+#include "hd_textures.hpp"
 #include "math.hpp"
 #include "light_streak.hpp"
 #include "model_animation.hpp"
@@ -44,6 +45,7 @@ struct Texture {
     std::vector<uint8_t> rgba = {255, 255, 255, 255};
     bool clampS = false, clampT = false;
     std::array<float, 2> mirror{};
+    std::shared_ptr<HdTexture> hd; // Optional replacement for the GPU copy only.
 };
 struct PodEffectMaterial {
     int part = -1;
@@ -224,6 +226,11 @@ void updateEnergyBinderAnimation(EnergyBinderAsset &asset, double dt);
 Route parseRoute(const Bytes &spline);
 // Detailed pod components remain separate so the original animation transforms can
 // place the right engine, left engine and cockpit independently.
+// Where the HOTAS levers pivot, in cockpit game coordinates: left, right.
+struct ThrottleMount {
+    std::array<Vec3, 2> pivot{};
+    bool console = true; // False when they stand on the pod's own handles.
+};
 struct PodModel {
     float scrapeWidth = 2;
     std::array<bool, 5> partNodes{}; // Original node presence, including empty nodes.
@@ -244,6 +251,7 @@ struct PodModel {
     std::array<Plume, 2> plumes;
     Vec3 seatedEye;
     float seatLift = .4f;
+    ThrottleMount throttles;
 };
 float readPodScrapeWidth(const Bytes &model);
 bool readOriginalFirstMeshBounds(const Bytes &model,uint32_t root,std::array<Vec3,2> &bounds,

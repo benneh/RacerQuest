@@ -1,20 +1,6 @@
-# RacerQuest 1.1.0
+# RacerQuest 1.2.0
 
 Relive the classic 1999 racing experience of STAR WARS Episode I: Racer from inside the cockpit, in standalone VR on Meta Quest 3.
-
-**Release trailer:** [https://www.youtube.com/watch?v=RgsW4BEd8dY](https://www.youtube.com/watch?v=RgsW4BEd8dY)
-
-> **Original PC game required.** You need to own and install the GOG or Steam edition of **STAR WARS Episode I: Racer**. RacerQuest is a free, unofficial VR port. No original game files are included.
->
-> **Buy STAR WARS Episode I: Racer on [GOG](https://www.gog.com/en/game/star_wars_episode_i_racer) or [Steam](https://store.steampowered.com/app/808910/)**
-
-RacerQuest is an independent, free and open-source project. It is not affiliated with, endorsed by or sponsored by Lucasfilm, Disney, Meta or their respective affiliates.
-
-STAR WARS and all related characters, names, artwork and trademarks belong to their respective owners. You must own a legitimate copy of the original game to play. No original game files are included.
-
-[Download the Windows installer](https://github.com/benneh/RacerQuest/releases/download/v1.1.0/RacerQuest-Setup.exe) · [Download the Quest APK](https://github.com/benneh/RacerQuest/releases/download/v1.1.0/RacerQuest-v1.1.0.apk) · [Download the trailer (1080p60, 159 MB)](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/Star-Wars-Episode-I-Racer-VR-v4-1080p60.mp4)
-
-[![Cockpit view racing through a desert canyon](media/desert-canyon.jpg)](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/Star-Wars-Episode-I-Racer-VR-v4-1080p60.mp4)
 
 ## About
 
@@ -24,13 +10,27 @@ Features the original game's single-player Free Play and Tournament modes across
 - Follow racer view (Near, Mid and Far)
 - The original race HUD in every view, with the cockpit dashboard as an alternative or alongside it
 - Choose from 4 different controller steering modes, tilt, rotate, wheel and thumbstick, along with left-handed control options and seat alignment
+- Experimental HOTAS throttles: rest your arms for full power, slide one hand back to turn and both back to brake
+- Handling matched to the original game's code, including the held slide button for drifting through corners
+- The original 3, 2, 1 countdown symbols and final lap message
 - Original cinematics and sound played from your own installation
 - Buttery smooth and consistent 120 FPS keeps the sense of speed from the original and increases player comfort
 - Character, Racer and Ship Upgrade scenes in full 3D environments with menu overlays. Interact via traditional controller buttons or VR pointers
 - Original graphics enhancements including anti-aliasing, opponent vehicle animation, dynamic racer shadows and more
+- Optional community HD texture packs, which you download separately and can switch on or off
 - One step import of your original game files from either GOG or Steam, and an optional standalone Windows installer to do everything for you
 
 You can get it direct from [GitHub](https://github.com/benneh/RacerQuest) or via [SideQuest](https://sidequestvr.com/app/66554/star-wars-episode-i-racer-vr), and rate it on [UnflatVR](https://unflatvr.com/game/quest/racerquest-benneh/).
+
+**Release trailer:** [https://www.youtube.com/watch?v=RgsW4BEd8dY](https://www.youtube.com/watch?v=RgsW4BEd8dY)
+
+> **Original PC game required.** You need to own and install the GOG or Steam edition of **STAR WARS Episode I: Racer**.
+>
+> **Buy STAR WARS Episode I: Racer on [GOG](https://www.gog.com/en/game/star_wars_episode_i_racer) or [Steam](https://store.steampowered.com/app/808910/)**
+
+[Download the Windows installer](https://github.com/benneh/RacerQuest/releases/download/v1.2.0/RacerQuest-Setup.exe) · [Download the Quest APK](https://github.com/benneh/RacerQuest/releases/download/v1.2.0/RacerQuest-v1.2.0.apk) · [Download the trailer (1080p60, 159 MB)](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/Star-Wars-Episode-I-Racer-VR-v4-1080p60.mp4)
+
+[![Cockpit view racing through a desert canyon](media/desert-canyon.jpg)](https://github.com/benneh/RacerQuest/releases/download/v1.0.0/Star-Wars-Episode-I-Racer-VR-v4-1080p60.mp4)
 
 ## Get started
 
@@ -49,6 +49,14 @@ You can get it direct from [GitHub](https://github.com/benneh/RacerQuest) or via
 3. Open **RacerQuest**.	 Choose **Set up game from Downloads**, grant file access on the Android screen, then return to the game. Import runs automatically; no manual extraction or asset conversion is needed.
 4. After import and the opening films, choose **Single Player Free Play** or **Single Player Tournament** on the original title screen. Choose or create a racer, then select your vehicle and course. Tournament includes career progression and shops.
 
+### Optional HD textures
+
+RacerQuest can use the community SWE1R HD Redraw texture packs. They are made by other people and aren't included.
+
+1. On the headset, open **Options**, then **Game files**, and choose **Add HD texture pack**. If there is no pack in **Download**, RacerQuest offers to open the pack's download page.
+2. Save the ZIP in the browser. When it has finished, return to RacerQuest and choose **Look in Downloads again**.
+3. Switch the pack on or off with **HD textures** in VR settings.
+
 ## Screenshots
 
 | Choose your course | Off the starting grid |
@@ -59,7 +67,7 @@ You can get it direct from [GitHub](https://github.com/benneh/RacerQuest) or via
 
 ## Build and modify
 
-[Download the matching source ZIP](https://github.com/benneh/RacerQuest/releases/download/v1.1.0/RacerQuest-v1.1.0-source.zip) or check out the release tag. The [Windows build guide](BUILDING.md) covers the Android tools, signing and sideloading. The Windows installer's source is in [installer/windows](installer/windows). See [changes](CHANGELOG.md) and [contributing](CONTRIBUTING.md).
+[Download the matching source ZIP](https://github.com/benneh/RacerQuest/releases/download/v1.2.0/RacerQuest-v1.2.0-source.zip) or check out the release tag. The [Windows build guide](BUILDING.md) covers the Android tools, signing and sideloading. The Windows installer's source is in [installer/windows](installer/windows). See [changes](CHANGELOG.md) and [contributing](CONTRIBUTING.md).
 
 RacerQuest is distributed under the [GNU Affero General Public License v3](LICENSE), with [component-specific terms and credits](THIRD_PARTY.md). You may modify and redistribute the covered software under the applicable licences. It comes without warranty. On the headset, choose **About & licences** during setup or from Options.
 
@@ -69,11 +77,10 @@ This release draws on SW_RACER_RE, Blender SWE1R, OpenSWE1R, FFmpeg, Khronos Ope
 
 RacerQuest is free. If you enjoy racing in VR, you can [support development on Ko-fi](https://ko-fi.com/benhacks).
 
+Donations are entirely optional and support independent software development.
+
 ## Unofficial fan-made VR port
 
 RacerQuest is an independent, free and open-source project. It is not affiliated with, endorsed by or sponsored by Lucasfilm, Disney, Meta or their respective affiliates.
 
 STAR WARS and all related characters, names, artwork and trademarks belong to their respective owners. You must own a legitimate copy of the original game to play. No original game files are included.
-
-Donations are entirely optional and support independent software development.
-

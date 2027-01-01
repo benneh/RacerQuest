@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "vehicle.hpp"
+#include "player_control.hpp"
 #include "track_impact.hpp"
 #include "event_audio.hpp"
 #include "movement_control.hpp"
@@ -100,6 +101,7 @@ bool PracticeVehicle::reset(const TrackQueries &world, Vec3 start, Vec3 directio
     podContactEvents = 0;
     detailedTransitions = 0;
     motion = {};
+    motion.traction.referenceRate = originalFrameRate;
     computerControlled = computer;
     autopilot = {};
     aiPacing = {};
@@ -117,6 +119,8 @@ bool PracticeVehicle::reset(const TrackQueries &world, Vec3 start, Vec3 directio
     gravity = {};
     orientation = {};
     wall = {};
+    orientation.referenceRate = wall.referenceRate = originalFrameRate;
+    sincePodHit = 1;
     charge = {};
     heat = {};
     engineDamage = {};
@@ -301,8 +305,16 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
     bool recoveringAtStart = deathClock.active;
     if (recoveringAtStart)
         input = {};
-    orientation.manualTilt = std::clamp(input.manualTilt, -1.f, 1.f);
-    heat.manualTilt = orientation.manualTilt;
+    // Thresholds look at where the throttle is held; movement uses its thrust.
+    float throttlePosition = input.throttle;
+    if (input.analogThrottle) {
+        const auto axis = originalThrottleAxis(input.throttle);
+        input.throttle = axis.thrust;
+        throttlePosition = axis.position;
+    }
+    sincePodHit += dt;
+    if (ai)
+        orientation.manualTilt = heat.manualTilt = 0;
     const bool flameAlive=flames&&flames->alive(flameSlot,recoveryEvents);
     if(ai&&pilotIndex==2&&(s.flags0&0x80)&&speed>200&&timed&&timedRace.score.completedLaps>=2&&ai->nearbyPods&&ai->self>=0) {
         std::vector<FlameQueryObject> objects;objects.reserve(ai->nearbyPods->size());
@@ -314,7 +326,7 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
     }
     flameTimer=advanceOriginalFlameTimer(flameTimer,timed?timedRace.score.totalTime:0,
         flames?flames->alive(flameSlot,recoveryEvents):flameAlive,dt);
-    if (timed && !timedRace.beforeStep(s.flags0, s.flags1, input.throttle, input.boost, speed, dt))
+    if (timed && !timedRace.beforeStep(s.flags0, s.flags1, throttlePosition, input.boost, speed, dt))
         return;
     // Original F0 eligibility uses previous-frame speed and death/explosion flags.
     prepareOriginalThrottleFlags(s.flags0, wall.hitCooldown);
@@ -327,6 +339,8 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
     // Release the player's slide when finish-line autopilot takes control.
     // Retail player control also forces sliding while airborne.
     s.flags1 = (!ai && (input.slide || (s.flags1 & 0x200))) ? s.flags1 | 8u : s.flags1 & ~8u;
+    // Half throttle or less also loosens the grip, on its own or on top of a slide.
+    s.flags1 = (!ai && !recoveringAtStart && throttlePosition <= .5f) ? s.flags1 | 4u : s.flags1 & ~4u;
     if (ai) {
         // Standings owns only the pacer/tether bits; retain vehicle lifetime/control flags.
         s.flags0 = (s.flags0 & ~0x18100u) | (ai->pacing.flags0 & 0x18100u);
@@ -365,7 +379,7 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
             s.flags0 |= 0x400;
         applyOriginalEngineFireDamage(s, heat, engineDamage, stats, dt, random);
         auto repair = repairOriginalEngines(s, heat, engineDamage, stats, dt, random, speechDispatch(),
-                                            &repairSpeechActive);
+                                            &repairSpeechActive, originalFrameRate);
         flushSpeech();
         if (repair.explodeSide >= 0 &&
             captureExplosionSound(startOriginalExplosion(s, explosionTimer, unsigned(repair.explodeSide),
@@ -374,7 +388,7 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
     } else {
         float pitchInput = std::clamp(input.pitch, -1.f, 1.f);
         auto boost = updateOriginalBoostCharge(
-            s.flags0, charge, {std::clamp(input.throttle, 0.f, 1.f), 0, pitchInput, input.boost ? 1.f : 0.f},
+            s.flags0, charge, {std::clamp(throttlePosition, 0.f, 1.f), 0, pitchInput, input.boost ? 1.f : 0.f},
             dt, random);
         auto boostSounds = originalBoostSounds(boost);
         for (unsigned i = 0; i < boostSounds.count; ++i)
@@ -384,11 +398,12 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
             damagedSide |= (status & 0x14) != 0;
         if (damagedSide)
             s.flags0 &= ~0x800000u;
+        const float damagePull = originalDamageSteering(s.flags0, s.flags1, engineDamage, damagedSide);
         repairHoldTime = input.repair ? float(repairHoldTime + dt) : 0;
         s.flags0 = repairHoldTime > .5f ? s.flags0 | 0x400 : s.flags0 & ~0x400u;
         applyOriginalEngineFireDamage(s, heat, engineDamage, stats, dt, random);
         auto repair = repairOriginalEngines(s, heat, engineDamage, stats, dt, random, speechDispatch(),
-                                            &repairSpeechActive);
+                                            &repairSpeechActive, originalFrameRate);
         flushSpeech();
         if (repair.explodeSide >= 0) {
             if (captureExplosionSound(startOriginalExplosion(s, explosionTimer, unsigned(repair.explodeSide),
@@ -396,13 +411,20 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
                 engineFailed = true;
         }
         s.throttle = std::clamp(input.throttle, -1.f, 1.f);
+        // Pulling the nose up without thrust backs a stopped pod away from a wall.
+        if (!recoveringAtStart && std::abs(s.throttle) <= .1f && pitchInput * .8f < -.5f && speed < 20)
+            s.throttle = pitchInput * .8f * .4f;
         s.flags0 = input.brake ? s.flags0 | 0x200 : s.flags0 & ~0x200u;
+        if (input.brake && speed < 70)
+            s.flags0 &= ~0x10u;
+        if (wall.hitCooldown <= 0 && s.throttle > .3f)
+            s.flags0 |= 0x10;
         if (boost.fired && !damagedSide && (s.flags0 & 0x200000)) {
             random.next(); // original control latch consumes another sample
             s.flags0 |= 0x800000;
             ++boostEvents;
         }
-        if (s.throttle <= .5f)
+        if (throttlePosition <= .5f)
             s.flags0 &= ~0x800000u;
         const auto taunt=originalRaceTaunt(s.flags0,s.flags1,pilotIndex,input.taunt,
             flames&&flames->alive(flameSlot,recoveryEvents),flameTimer,position,random);
@@ -417,9 +439,10 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
             } else
                 s.pitch = pitchInput * .8f;
         }
-        targetTurn = -std::clamp(input.steering, -1.f, 1.f) * stats.maxTurnRate;
+        easeOriginalManualRoll(orientation.manualTilt, damagedSide ? 0 : input.manualTilt, speed, dt, originalFrameRate);
+        heat.manualTilt = orientation.manualTilt;
+        targetTurn = -(input.stickSteering ? stickTurnShare : steeringTurnShare)(input.steering, damagePull, s.pitch) * stats.maxTurnRate;
         if (s.pitch > .1f || s.pitch < -.1f) {
-            targetTurn *= 1.f - s.pitch * .4f;
             if (s.throttle > .5f && (s.pitch > .1f || !(s.flags1 & 0x200)))
                 s.throttle += s.pitch * .4f;
         }
@@ -501,7 +524,7 @@ void PracticeVehicle::finishStep(const TrackQueries &queries, OriginalRandom *ra
     };
     contactHooks.slope = [&](bool magnet, Vec3, float distance, Vec3 normal) {
         applyOriginalSlopeSteering(motion.slopeVelocity, autoTilt, normal, forward, gravity.worldDown,
-                                   distance, speed, magnet, dt);
+                                   distance, speed, magnet, dt, originalFrameRate);
     };
     contactHooks.gravity = [&](Vec3 &p, float distance) {
         gravity.flags0 = s.flags0;
@@ -727,6 +750,13 @@ void PracticeVehicle::applyPodImpact(float maximumSpeed, float force, OriginalRa
     random = raceRandom;
     ++podContactEvents;
     pendingPodScrape = originalPodContactSpray(position, bumpDirection, orientation.right);
+    // Both pods of a pair can be struck twice in one step, but touching pods
+    // are only struck again in the original's next frame.
+    if (sincePodHit > 0 && sincePodHit * originalFrameRate < .99) {
+        raceRandom = random;
+        return;
+    }
+    sincePodHit = 0;
     hitDamage({0x56684c74, force}); // Original VhLt dispatch precedes DeathSpeed.
     auto &s = motion.speed;
     uint32_t previousFlags = s.flags0;

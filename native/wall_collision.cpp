@@ -27,14 +27,22 @@ WallHitEvent applyOriginalWallCollision(MotionState &motion, WallState &wall, Ve
                                         double dt) {
     WallHitEvent event;
     auto &s = motion.speed;
+    wall.sinceHit += dt;
+    // Share of an original frame this step covers; displacement limits shrink with it.
+    const float frames = wall.referenceRate > 0 ? float(dt * wall.referenceRate) : 1.f;
     float projection = dot(groundNormal, correction);
     float len = length(correction);
     float base =
-        len >= .1f ? float(std::max(0., double(.7f) - double(projection) / len) * double(1.42857146f)) : 0;
+        len >= .1f * frames ? float(std::max(0., double(.7f) - double(projection) / len) * double(1.42857146f)) : 0;
     correction = correction - groundNormal * projection;
     float tangentLength = length(correction);
-    if (tangentLength < .01f)
+    if (tangentLength < .01f * frames)
         return event;
+    if (wall.referenceRate > 0) {
+        if (wall.sinceHit * wall.referenceRate < .99)
+            return event;
+        wall.sinceHit = 0;
+    }
     Vec3 direction = correction * (1 / tangentLength);
     float facing = dot(forward, direction);
     float side = dot(normalize(cross(worldDown, forward)), direction);
@@ -54,7 +62,7 @@ WallHitEvent applyOriginalWallCollision(MotionState &motion, WallState &wall, Ve
         wall.turnModifier = base * -150.f * wall.turnModifier;
     }
     if (severity > 0 && speed > 100) {
-        s.accelThrust *= originalDecelerator(50, float(dt));
+        s.accelThrust *= originalDecelerator(50, wall.referenceRate > 0 ? std::max(float(dt), 1 / wall.referenceRate) : float(dt));
         if (severity > .05f)
             s.flags0 |= 0x40000;
         if (hard)

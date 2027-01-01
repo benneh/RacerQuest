@@ -833,6 +833,7 @@ Vec3 applyOriginalTraction(TractionState &s, const PodStats &p, float speed, Vec
     float traction = (1.f - grip * grip) * .99666601f;
     if (s.paceMultiplier > 1)
         traction = s.paceMultiplier <= 2 ? (2.f - s.paceMultiplier) * traction : 0;
+    traction = keepOriginalFrame(traction, dt, s.referenceRate);
     float step = float(dt), keep = 1.f - traction;
     auto blend = [&](float target, float prior) {
         return (1.f / step) * (target * step * keep + step * prior * traction);

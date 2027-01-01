@@ -876,7 +876,7 @@ FrontendUtilityPanel renderFrontendPausePanel(const FrontendFonts &fonts,const s
         if(actionable){++option;actions.push_back({original.substr(2),selected,false,option});}
         else if(!original.empty())(actions.empty()?headings:help).push_back({original,false,headings.empty(),-1});
     }
-    if(actions.empty()||actions.size()>22)throw std::runtime_error("Invalid simple menu action count");
+    if(actions.empty()||actions.size()>23)throw std::runtime_error("Invalid simple menu action count");
     FrontendUtilityPanel panel;auto &image=panel.texture;image.width=1280;image.height=960;
     image.rgba.assign(size_t(image.width)*image.height*4,0);image.clampS=image.clampT=true;
     const auto &font=fonts[4];int ascent=0;for(const auto &glyph:font.glyphs)ascent=std::max(ascent,glyph.offsetY);
@@ -888,9 +888,9 @@ FrontendUtilityPanel renderFrontendPausePanel(const FrontendFonts &fonts,const s
     if(!headings.empty())line(headings.front().text,18,4,{255,204,87});
     if(headings.size()>1&&actions.size()<=10)line(headings[1].text,38,2.5f,{225,232,242});
     const int count=int(actions.size()),step=count>16?9:count>13?11:12;
-    const int first=headings.empty()&&count<=5?66:count<=5?72:count<=8?60:count<=10?52:count<=13?42:32;
+    const int first=headings.empty()&&count<=5?66:count<=5?72:count<=8?60:count<=10?52:count<=13?42:count<=22?32:28;
     for(unsigned i=0;i<actions.size();++i) {
-        // Reserve separate hit areas for all 22 rows on the merged settings panel.
+        // Reserve separate hit areas for all 23 rows on the merged settings panel.
         const int y=first+int(i)*step;
         const auto colour=actions[i].selected?std::array<uint8_t,3>{255,204,87}:std::array<uint8_t,3>{225,232,242};
         line(actions[i].text,y,count>16?3.f:4.f,colour);

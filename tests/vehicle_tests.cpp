@@ -1,4 +1,5 @@
 #include "tracks.hpp"
+#include "race_controls.hpp"
 #include "vehicle.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -79,6 +80,165 @@ int main(int argc, char **argv) {
                 require(!(sliding.motionState().speed.flags1 & 8),
                         "Released slide remained latched on the ground");
             }
+        }
+        {
+            // Degrees between heading and travel after 1.5 s of a 60 degree/s turn at speed 500, from the
+            // original executable at 30 frames a second (tools/original_slide_rate_oracle.py).
+            struct Turn { unsigned pod; float grip, slide; };
+            for (const auto turn : {Turn{0, 5.9f, 31.f}, Turn{2, 11.4f, 45.2f}, Turn{5, 12.8f, 48.f}, Turn{9, 3.5f, 22.8f}})
+                for (int hz : {30, 72, 120})
+                    for (bool slide : {false, true}) {
+                        const auto stats = readPodStats(argv[1], turn.pod);
+                        TractionState state;
+                        state.referenceRate = originalFrameRate;
+                        state.velocity = {0, 500, 0};
+                        state.flags1 = slide ? 8 : 0;
+                        float heading = 0;
+                        Vec3 travel;
+                        for (int n = 0; n < hz * 3 / 2; ++n) {
+                            heading += 1.0471976f / hz;
+                            travel = applyOriginalTraction(state, stats, 500, {-std::sin(heading), std::cos(heading), 0}, 1. / hz);
+                        }
+                        const float drift = (heading - std::atan2(-travel.x, travel.y)) * 57.29578f;
+                        require(std::abs(drift - (slide ? turn.slide : turn.grip)) < 2.f,
+                                "Drift angle differs from the original at 30 frames a second");
+                    }
+        }
+        {
+            // At 30 steps a second the vehicle runs the original's own per-frame sums.
+            // Leaning, rolling and wall damage must come out alike at our 120.
+            const auto stats = readPodStats(argv[1], 0);
+            const float s = std::sin(.14f), c = std::cos(.14f);
+            auto corner = [&](float side, float z) { return gameToVR({side * s * 9000, 2500 + side * c * 9000, z}); };
+            auto wall = floor;
+            wall.a = corner(1, -500); wall.b = corner(-1, -500); wall.c = corner(-1, 3000);
+            auto other = wall;
+            other.b = corner(-1, 3000); other.c = corner(1, 3000);
+            wall.meshId = other.meshId = 9;
+            CollisionWorld walled({floor, wall, other});
+            TrackQueries lane(walled);
+            float damage[2]{}, bank[2]{}, roll[2]{}, level[2]{};
+            auto lean = [](const PracticeVehicle &car) { return cross(car.forward, car.up).z; };
+            for (int fast : {0, 1}) {
+                const int hz = fast ? 120 : 30;
+                auto drive = [&](PracticeVehicle &car, const TrackQueries &track, DrivingInput in, int ticks) {
+                    for (int n = 0; n < ticks * hz / 30; ++n)
+                        car.step(track, in, 1. / hz);
+                };
+                DrivingInput input;
+                input.throttle = 1;
+                PracticeVehicle car(stats, readPodVisualOffsets(argv[1], 0));
+                require(car.reset(road, {0, 0, 20}, {0, 1, 0}), "Lean spawn failed");
+                drive(car, road, input, 120);
+                input.manualTilt = 1;
+                drive(car, road, input, 6);
+                roll[fast] = lean(car);
+                input.manualTilt = 0;
+                drive(car, road, input, 6);
+                level[fast] = lean(car);
+                drive(car, road, input, 60);
+                input.steering = 1;
+                drive(car, road, input, 12);
+                bank[fast] = lean(car);
+                PracticeVehicle scrape(stats, readPodVisualOffsets(argv[1], 0));
+                require(scrape.reset(lane, {0, 0, 20}, {0, 1, 0}), "Wall spawn failed");
+                input.steering = 0;
+                drive(scrape, lane, input, 300);
+                require(scrape.wallEvents > 0, "Wall was never touched");
+                damage[fast] = scrape.damageState().totalDamage;
+            }
+            require(std::abs(roll[0] - roll[1]) < .12f && std::abs(level[0] - level[1]) < .08f &&
+                        std::abs(bank[0] - bank[1]) < .05f,
+                    "Rolling or leaning speed differs from the original frame rate");
+            std::cout << "Wall damage at 30/120 steps: " << damage[0] << '/' << damage[1] << '\n';
+            require(damage[1] < damage[0] * 1.35f && damage[1] > damage[0] * .7f,
+                    "Scraping a wall does not hurt as in the original");
+        }
+        {
+            // A half-pulled trigger gives 59% thrust and loosens the grip; 80% travel keeps it.
+            for (float travel : {.5f, .74f, .8f}) {
+                PracticeVehicle car(readPodStats(argv[1], 0), readPodVisualOffsets(argv[1], 0));
+                require(car.reset(road, {0, 0, 20}, {0, 1, 0}), "Trigger spawn failed");
+                DrivingInput input;
+                input.throttle = travel;
+                input.analogThrottle = input.stickSteering = true;
+                input.steering = .5f;
+                car.step(road, input, 1. / 120);
+                require(std::abs(car.motionState().speed.throttle - std::min(1.f, travel * 1.176468f)) < 1e-5f &&
+                            bool(car.motionState().speed.flags1 & 4) == (travel < .75f) &&
+                            std::abs(car.steeringAnimationTarget() + .3125f * readPodStats(argv[1], 0).maxTurnRate) < .001f,
+                        "Trigger or thumbstick differs from the original axes");
+            }
+        }
+        {
+            // Nose up without thrust backs a stopped pod away, as in the original.
+            PracticeVehicle car(readPodStats(argv[1], 0), readPodVisualOffsets(argv[1], 0));
+            require(car.reset(road, {0, 0, 20}, {0, 1, 0}), "Reverse spawn failed");
+            DrivingInput input;
+            input.pitch = -1;
+            for (int n = 0; n < 240; ++n)
+                car.step(road, input, 1. / 120);
+            require(car.speed < -5 && car.position.y < -5, "Reverse failed");
+        }
+        {
+            // Holding Slide leaves every steering mode in charge of the steering.
+            for (bool hotas : {false, true}) {
+                HeldSlide hold;
+                RaceHandInput hands;
+                DrivingInput input;
+                input.steering = -.6f;
+                auto apply = [&] { applyRaceHands(input, hands, hotas, hold); };
+                float &finger = hotas ? hands.trigger[0] : hands.grip[0];
+                float &other = hotas ? hands.grip[0] : hands.trigger[0];
+                other = 1;
+                apply();
+                require(!input.slide, "Brake or resting grip started a slide");
+                finger = .6f;
+                apply();
+                require(input.slide && input.steering == -.6f && !input.manualTilt && !input.pitch,
+                        "Held slide disturbed the steering, roll or pitch");
+                finger = .4f;
+                apply();
+                require(input.slide, "A relaxing finger dropped the slide");
+                finger = .2f;
+                apply();
+                require(!input.slide, "Released slide stayed on");
+                finger = .4f;
+                apply();
+                require(!input.slide, "A light touch started a slide");
+                hands.stickX = .5f;
+                apply();
+                require(input.slide && input.steering == .5f && input.stickSteering, "Slide turn on the thumbstick was lost");
+                hands.stickX = 0;
+                hands.rollLeft = true;
+                apply();
+                require(!input.slide && input.manualTilt == -1, "Roll left failed");
+                hands.rollLeft = false;
+                hands.rollRight = true;
+                (hotas ? hands.trigger[1] : hands.grip[1]) = 1;
+                apply();
+                require(input.manualTilt == 1 && input.pitch == 1, "Roll right or boost charge failed");
+            }
+        }
+        {
+            // Retail target grip: 1 driving, .8 coasting, .45 sliding, .36 for both.
+            const auto stats = readPodStats(argv[1], 0);
+            for (bool slide : {false, true})
+                for (bool coast : {false, true}) {
+                    PracticeVehicle car(stats, readPodVisualOffsets(argv[1], 0));
+                    require(car.reset(road, {0, 0, 20}, {0, 1, 0}), "Coasting spawn failed");
+                    DrivingInput input;
+                    input.throttle = 1;
+                    for (int tick = 0; tick < 360; ++tick)
+                        car.step(road, input, 1. / 120);
+                    input.throttle = coast ? .5f : 1;
+                    input.slide = slide;
+                    for (int tick = 0; tick < 60; ++tick)
+                        car.step(road, input, 1. / 120);
+                    const float expected = (coast ? .8f : 1.f) * (slide ? .45f : 1.f);
+                    require(std::abs(car.motionState().traction.slide - expected) < .001f,
+                            "Coasting or sliding grip differs from the original");
+                }
         }
         {
             const auto stats = readPodStats(argv[1], 0);

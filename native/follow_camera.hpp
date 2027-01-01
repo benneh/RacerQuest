@@ -6,6 +6,15 @@ namespace rq {
 inline Mat4 followRadarAnchor(Vec3 rig, float yaw, Vec3 localEye) {
     return Mat4::translation(rig) * Mat4::yaw(yaw) * Mat4::translation(localEye * -1.f);
 }
+// Yaw of a game-space velocity. It falls back to the pod's own heading when slow,
+// and never leaves the pod side-on or reversing.
+inline float travelYaw(Vec3 velocity, float heading) {
+    const float speed = std::sqrt(velocity.x * velocity.x + velocity.y * velocity.y);
+    const float weight = std::clamp((speed - 50.f) * .01f, 0.f, 1.f);
+    if (!(weight > 0)) return heading;
+    const float yaw = std::atan2(-velocity.x, velocity.y) - heading;
+    return heading + std::clamp(std::atan2(std::sin(yaw), std::cos(yaw)), -1.f, 1.f) * weight;
+}
 // Presentation only, in metres. OpenXR applies head tracking afterwards.
 class FollowCamera {
     Vec3 target{}, position{}, velocity{};

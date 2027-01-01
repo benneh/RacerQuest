@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
+#include "throttle_steering.hpp"
 #include "wheel_steering.hpp"
 #include <array>
 namespace rq {
 // VR input only; this does not alter the original vehicle steering calculation.
 // Modes: 0 thumbstick, 1 left bank, 2 right bank, 3 both bank, 4 tip difference,
-// 5 wheel held in both hands.
+// 5 wheel held in both hands, 6 a throttle lever for each hand.
 // Modes 1-4 receive OpenXR aim poses, whose -Z axis points forward. Mode 5
-// receives grip poses in the seat frame, indexed by the physical hand.
+// receives grip poses in the seat frame, indexed by the physical hand. Mode 6
+// goes through updateThrottles().
 class TiltSteering {
     std::array<float, 2> neutral{};
     std::array<float, 2> previousBank{};
@@ -15,6 +17,7 @@ class TiltSteering {
     int calibratedMode = 0;
     float filtered = 0;
     WheelGrip wheel;
+    ThrottleLevers levers;
 
     float respond(float angle, float fullLockDegrees, float dt, float deadZoneDegrees, int responseCurve) {
         float deadZone = std::clamp(deadZoneDegrees, 0.f, 8.f);
@@ -32,6 +35,17 @@ class TiltSteering {
         return filtered;
     }
 
+    // A hand slides only a few centimetres, so HOTAS needs a calmer response
+    // than the turning of a wrist: softer near rest, without a sharp end, and a
+    // little steadier. Full turn is the same as in every other mode.
+    float respondToSlide(float difference, float dt, float deadZoneDegrees, int responseCurve) {
+        const float deadZone = std::clamp(deadZoneDegrees, 0.f, 8.f) / 60;
+        const float x = std::clamp((std::abs(difference) - deadZone) / (1 - deadZone), 0.f, 1.f);
+        const float magnitude = responseCurve == 0 ? x : responseCurve == 1 ? x * (.25f + .75f * x) : x * x * x;
+        filtered += (std::copysign(magnitude, difference) - filtered) * (1 - std::exp(-std::min(dt, .05f) / .06f));
+        return filtered;
+    }
+
   public:
     // Resume movement smoothly without treating current hand poses as neutral.
     void clearSmoothing() {
@@ -40,7 +54,51 @@ class TiltSteering {
     void reset() {
         calibrated = false;
         wheel.reset();
+        levers.resume(); // The throttles' resting place outlives a pause.
         clearSmoothing();
+    }
+    // For a new start: find out again where the hands rest.
+    void forgetThrottleRest() {
+        levers.forgetRest();
+    }
+    // The seat has moved under the player: keep both levers where they are set.
+    void rebaseThrottles() {
+        levers.rebase();
+    }
+    void restThrottle(unsigned hand) {
+        levers.restHere(hand);
+    }
+    const ThrottleLevers &throttles() const {
+        return levers;
+    }
+    // Hand positions in the seat frame, by physical hand. Returns false once a
+    // hand has been missing for a while. `returned` has a bit for each lever
+    // that has just come back to full power. `waiting` is the grid countdown.
+    bool updateThrottles(const std::array<Vec3, 2> &hands, std::array<bool, 2> tracked, float rangeDegrees, float dt,
+                         float &steering, unsigned &returned, float deadZoneDegrees = 3, int responseCurve = 0,
+                         bool waiting = false) {
+        steering = 0;
+        returned = 0;
+        if (!std::isfinite(rangeDegrees) || !std::isfinite(dt) || dt < 0 || !std::isfinite(deadZoneDegrees) ||
+            responseCurve < 0 || responseCurve > 2)
+            return false;
+        for (int hand = 0; hand < 2; ++hand)
+            tracked[hand] = tracked[hand] && std::isfinite(length(hands[hand]));
+        if (calibratedMode != 6) {
+            reset();
+            forgetThrottleRest();
+            calibratedMode = 6;
+        }
+        returned = levers.update(hands, tracked, ThrottleLevers::travel(rangeDegrees), dt, waiting);
+        if (levers.lost()) {
+            reset();
+            return false;
+        }
+        calibrated = true;
+        // One lever at idle with the other fully forward is full lock, so full
+        // power and the tightest turn are available together.
+        steering = respondToSlide(levers.difference(), dt, deadZoneDegrees, responseCurve);
+        return true;
     }
     bool ready() const {
         return calibrated;

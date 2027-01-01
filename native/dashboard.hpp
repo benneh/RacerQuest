@@ -13,6 +13,7 @@ struct DashboardState {
     float startTime = 0, raceTime = 0, lapTime = 0;
     int lap = 1, position = 0, racers = 0;
     int lapCount = 3;
+    bool throttles = false; // HOTAS: charge is on the trigger, power on the levers.
 };
 std::string formatRaceTime(float seconds);
 Texture renderDashboard(const DashboardState &state);

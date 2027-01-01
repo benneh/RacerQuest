@@ -23,10 +23,20 @@ Mat4 originalPodPartRotation(const Mat4 &part, float degrees, Vec3 axis);
 // 0x46e2c0, including TiltEngines and AnimateSpinoutEngines. Scene-node writes
 // are represented by the resulting matrices; no rendering or physics mutation.
 void updateOriginalEngineWobble(EngineAnimationState &state, std::array<Mat4, 5> &parts,
-                                const EngineAnimationInput &input, double dt);
+                                const EngineAnimationInput &input, double dt,
+                                float referenceRate = 0);
 struct PodPoseState {
     std::array<Mat4, 18> history{};
     unsigned historyIndex = 0;
+    // The cockpit trails the body by five drawn frames in the original. With a
+    // reference rate it trails by that much time instead, at any display rate.
+    float referenceRate = 0;
+    struct TimedBody {
+        Mat4 body;
+        double time = 0;
+    };
+    std::array<TimedBody, 64> trail{};
+    unsigned trailCount = 0, trailIndex = 0;
     Vec3 springPosition, springVelocity;
     float gravityProjection = 0, cockpitBob = 0;
     EngineAnimationState wobble;

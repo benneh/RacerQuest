@@ -25,10 +25,10 @@ Vec3 scaleAdd(Vec3 a, float f, Vec3 b) {
 }
 } // namespace
 Vec3 applyOriginalSlopeSteering(Vec3 &velocity, float &autoTilt, Vec3 normal, Vec3 forward, Vec3 down,
-                                float ground, float speed, bool magnet, double dt) {
+                                float ground, float speed, bool magnet, double dt, float referenceRate) {
     double nd = d(normal, down);
     if (nd < -.995 || nd > .995) {
-        velocity = velocity * .9f;
+        velocity = velocity * keepOriginalFrame(.9f, dt, referenceRate);
         autoTilt = 0;
         return {};
     }

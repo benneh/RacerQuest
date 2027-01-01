@@ -11,7 +11,7 @@ static std::string row(std::istream &in){std::string s;require(bool(std::getline
 static std::string show(const RaceHudSprite &s){std::ostringstream o;o<<s.slot<<" @"<<s.x<<','<<s.y<<" x"<<s.sx<<','<<s.sy;for(int c:s.colour)o<<' '<<c;return o.str();}
 static std::string show(const RaceHudText &t){std::ostringstream o;o<<(t.timed?'S':'T')<<' '<<t.x<<' '<<t.y<<' '<<t.seconds;for(int c:t.colour)o<<' '<<c;return o.str()+'|'+t.text;}
 int main(int argc,char **argv){try{
-    require(argc==3,"race_hud_tests executable build/race-hud-oracle.txt");
+    require(argc==4,"race_hud_tests executable build/race-hud-oracle.txt build/race-countdown-oracle.txt");
     const auto labels=readRaceHudLabels(argv[1]);std::ifstream input(argv[2]);require(bool(input),"Missing HUD fixture");
     unsigned cases=0,frames=0,drawn=0;RaceHudState state;RaceHudInput in;std::string line;
     while((line=row(input))!="END") {
@@ -55,5 +55,26 @@ int main(int argc,char **argv){try{
     in.blink=false;const auto phase=state.status;const auto first=advanceRaceHud(state,in,labels),second=advanceRaceHud(state,in,labels);
     require(state.status==phase&&first.sprites.size()==second.sprites.size(),"Held HUD blink changed phase");
     for(size_t i=0;i<first.sprites.size();++i)require(show(first.sprites[i])==show(second.sprites[i]),"Held HUD blink changed colour");
+    std::ifstream countdown(argv[3]);unsigned symbols=0,rows=0,flags;require(bool(countdown),"Missing countdown fixture");
+    std::array<unsigned,4> numbers{};float time;int paused;OriginalRandom random;
+    while(countdown>>flags>>time>>paused>>random.state) {
+        int number,x,y;float size,height;unsigned after;std::array<int,4> colour;
+        countdown>>number>>x>>y>>size>>height;for(auto &c:colour)countdown>>c;countdown>>after;require(bool(countdown),"Truncated countdown row");
+        const auto a=originalCountdownSymbol(flags,time,paused!=0,random);
+        const auto at="countdown row "+std::to_string(rows)+" time "+std::to_string(time);
+        require(a.number==number&&random.state==after,at+": wrong symbol or random state");
+        if(number){require(x==160&&y==100&&a.size==size&&size==height,at+": wrong place or size");for(unsigned i=0;i<4;++i)require(a.colour[i]==colour[i],at+": wrong colour");++symbols;}
+        ++numbers[size_t(number)];++rows;
+    }
+    require(rows==3000&&numbers[0]&&numbers[1]&&numbers[2]&&numbers[3],"Incomplete countdown corpus");
+    for(const int rate:{72,90,120}) { // Sixty colours a second at every headset refresh rate.
+        float left=3.2f;int last=originalCountdownFrame(left),held=0,changes=0;
+        for(int i=0;i<rate*3;++i) {
+            left=float(double(left)-1./rate);const int now=originalCountdownFrame(left);++held;
+            if(now!=last){require(rate!=120||!changes||held==2,"Uneven countdown colours at 120 Hz");++changes;held=0;last=now;}
+        }
+        require(std::abs(changes-180)<=1,"Countdown colours do not follow the original frame rate");
+    }
+    std::cout<<"PASS "<<symbols<<" exact countdown symbols in "<<rows<<" cases\n";
     std::cout<<"PASS "<<frames<<" original HUD frames in "<<cases<<" races; "<<drawn<<" exact sprites and texts\n";return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

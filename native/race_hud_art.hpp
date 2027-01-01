@@ -11,6 +11,7 @@ struct RaceHudArtwork {
     RaceHudLabels labels;
     FrontendFonts fonts;
     std::array<Image,35> slots{};
+    std::array<Image,3> countdown{}; // The symbols for 1, 2 and 3.
     std::map<std::pair<unsigned,unsigned char>,Image> glyphs;
     Texture atlas;
 };
@@ -27,6 +28,9 @@ constexpr float raceHudSideDegrees=14;
 Vec3 raceHudPoint(float x,float y,bool bar=false,float asideDegrees=0);
 // Indexed quads (0,1,2,0,2,3). Returns the number of quads written.
 unsigned buildRaceHudVertices(const RaceHudArtwork &,const RaceHudFrame &,const RaceHudState &,std::vector<Vertex> &);
-Mesh raceHudBuffer();   // Empty mesh with room for raceHudQuads.
+Mesh raceHudBuffer(unsigned quads=raceHudQuads); // Empty mesh with room for this many quads.
+constexpr unsigned raceCountdownQuads=128; // One countdown symbol, or the final lap message.
+unsigned buildRaceMessageVertices(const RaceHudArtwork &,const RaceHudText &,std::vector<Vertex> &);
+unsigned buildRaceCountdownVertices(const RaceHudArtwork &,const RaceCountdownSymbol &,std::vector<Vertex> &);
 Mesh raceHudMapMesh();  // The original map position, for renderOriginalRadar's texture.
 } // namespace rq

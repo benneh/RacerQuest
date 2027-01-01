@@ -75,6 +75,10 @@ inline ControllerGuide controllerGuide(int steeringMode, float phase, unsigned b
         guide.poses[0] = turn * Mat4::translation({-.98f, 0, 0}) * Mat4::yaw(-.18f);
         guide.poses[1] = turn * Mat4::translation({.98f, 0, 0}) * Mat4::yaw(.18f);
     }
+    if (steeringMode == 6)
+        // Hands rest at full power, and one at a time slides back to turn.
+        for (unsigned hand = 0; hand < 2; ++hand)
+            guide.poses[hand] = Mat4::translation({0, 0, .44f * std::max(hand ? movement : -movement, 0.f)}) * guide.poses[hand];
 
     struct ButtonHint { unsigned hand; ControllerButton button; const char *text; };
     static constexpr ButtonHint hints[] = {
@@ -85,7 +89,8 @@ inline ControllerGuide controllerGuide(int steeringMode, float phase, unsigned b
         {1, ControllerButton::Secondary, "B - change view during race / back in menus"},
         {0, ControllerButton::Primary, "X - hold to repair"},
         {0, ControllerButton::Secondary, "Hold Y - roll right through gaps"},
-        {0, ControllerButton::Grip, "Hold left grip - roll left through gaps"},
+        {0, ControllerButton::Stick, "Hold left stick click - roll left through gaps"},
+        {0, ControllerButton::Grip, "Hold left grip - slide through turns"},
         {1, ControllerButton::Stick, "Right stick left/right - slide turn; up/down - pitch"},
         {1, ControllerButton::Stick, "Right stick click - taunt / flame"},
         {0, ControllerButton::Menu, "Menu - pause"},
@@ -100,7 +105,8 @@ inline ControllerGuide controllerGuide(int steeringMode, float phase, unsigned b
         "Y - change view during race / back in menus",
         "A - hold to repair",
         "Hold B - roll right through gaps",
-        "Hold right grip - roll left through gaps",
+        "Hold right stick click - roll left through gaps",
+        "Hold right grip - slide through turns",
         "Left stick left/right - slide turn; up/down - pitch",
         "Left stick click - taunt / flame",
         "Menu - pause",
@@ -113,6 +119,13 @@ inline ControllerGuide controllerGuide(int steeringMode, float phase, unsigned b
     guide.highlightedHand = leftHanded && hint.button != ControllerButton::Menu ? 1 - hint.hand : hint.hand;
     guide.highlightedButton = hint.button;
     guide.hint = leftHanded ? leftHints[(buttonStep + count - 1) % count] : hint.text;
+    if (steeringMode == 6 && hint.button == ControllerButton::Grip)
+        guide.hint = guide.highlightedHand ? "Squeeze right grip - right hand rests here" : "Squeeze left grip - left hand rests here";
+    if (steeringMode == 6 && hint.button == ControllerButton::Trigger) {
+        guide.hint = hint.hand ? (leftHanded ? "Left trigger - charge boost" : "Right trigger - charge boost")
+                               : (leftHanded ? "Hold right trigger - slide through turns"
+                                             : "Hold left trigger - slide through turns");
+    }
     return guide;
 }
 

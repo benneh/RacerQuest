@@ -22,7 +22,7 @@ void applyOriginalEngineFireDamage(SpeedState &s, HeatState &h, EngineDamageStat
 }
 RepairEvent repairOriginalEngines(SpeedState &s, HeatState &h, EngineDamageState &d, const PodStats &stats,
                                   double dt, OriginalRandom &random, const OriginalSpeechDispatch &speech,
-                                  bool *repairSpeechActive) {
+                                  bool *repairSpeechActive, float referenceRate) {
     RepairEvent event;
     d.repairTimer = float(d.repairTimer - dt);
     if (s.flags0 & 0x400)
@@ -56,7 +56,8 @@ RepairEvent repairOriginalEngines(SpeedState &s, HeatState &h, EngineDamageState
                                        stats.repairRate * .5f +
                                    d.damage[part]);
         }
-        if ((h.engineStatus[part] & 0x10) && double(random.next()) * 4.656612873077393e-10f < .03)
+        const double extinguish = referenceRate > 0 ? 1 - std::pow(.97, dt * referenceRate) : .03;
+        if ((h.engineStatus[part] & 0x10) && double(random.next()) * 4.656612873077393e-10f < extinguish)
             h.engineStatus[part] &= ~8u;
     }
     if (s.flags0 & 0x20) {

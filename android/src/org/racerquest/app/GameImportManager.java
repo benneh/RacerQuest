@@ -14,6 +14,10 @@ public final class GameImportManager {
     // only while this is empty; any other value means a game is being loaded.
     private volatile String revision = "";
     private volatile boolean busy;
+    // The game stays playable while textures are prepared, so this is separate from busy.
+    private volatile boolean preparingTextures;
+    private volatile String texturePack = "";
+    private boolean texturePackMissing;
 
     public GameImportManager(File files) {
         this.files = files;
@@ -22,6 +26,66 @@ public final class GameImportManager {
                 status = "Previous game import restored. Loading...";
         } catch (IOException error) { status = error.getMessage(); }
         if (installed()) revision = "initial";
+        publishTexturePack();
+    }
+    /** "stamp|path" of the prepared texture pack, or empty. */
+    public String texturePack() { return texturePack; }
+    public boolean available() { return !busy && !preparingTextures; }
+    /** Reported once, so the menu can offer the download page. */
+    public synchronized boolean takeTexturePackMissing() {
+        boolean missing = texturePackMissing;
+        texturePackMissing = false;
+        return missing;
+    }
+    public synchronized void texturePackMissing(String reason) {
+        if (busy) return;
+        status = reason;
+        texturePackMissing = true;
+    }
+    private void publishTexturePack() {
+        File pack = HdTexturePack.installed(files);
+        texturePack = pack.isFile() ? pack.lastModified() + "-" + pack.length() + "|" + pack.getAbsolutePath() : "";
+    }
+    private synchronized boolean startTextures(Work work) {
+        if (!available()) return false;
+        preparingTextures = true;
+        Thread worker = new Thread(() -> {
+            try { work.run(); }
+            catch (Exception error) {
+                status = "HD textures were not added: " +
+                    (error.getMessage() == null ? "could not read ZIP" : error.getMessage());
+            } finally { preparingTextures = false; }
+        }, "TexturePackImport");
+        worker.setDaemon(true);
+        worker.start();
+        return true;
+    }
+    private void installTextures(Source source, HdTexturePack.Decoder decoder) throws Exception {
+        // An 8x pack needs about 400 MB once prepared.
+        if (files.getUsableSpace() < 600L * 1024 * 1024)
+            throw new IOException("Free at least 600 MB on the headset first");
+        try (InputStream input = source.open()) {
+            if (input == null) throw new IOException("Could not open the selected ZIP");
+            int count = HdTexturePack.install(input, files, decoder, value -> status = value);
+            publishTexturePack();
+            status = count + " HD textures added.";
+        }
+    }
+    public boolean addTexturePack(Source source, HdTexturePack.Decoder decoder) {
+        return startTextures(() -> { status = "Opening the texture pack..."; installTextures(source, decoder); });
+    }
+    public boolean addTexturePack(File downloads, HdTexturePack.Decoder decoder) {
+        return startTextures(() -> {
+            status = "Looking for a texture pack in Downloads...";
+            List<HdTexturePack.Candidate> found = HdTexturePack.find(downloads);
+            if (found.isEmpty()) {
+                texturePackMissing("There is no HD texture pack in Downloads yet.");
+                return;
+            }
+            File pack = found.get(0).file;
+            status = "Found a " + found.get(0).scale + "x texture pack. Preparing...";
+            installTextures(() -> new FileInputStream(pack), decoder);
+        });
     }
     public String status() { return status; }
     public String revision() { return busy ? "" : revision; }
@@ -33,7 +97,7 @@ public final class GameImportManager {
     public void message(String value) { if (!busy) status = value; }
 
     private synchronized boolean start(Work work) {
-        if (busy) return false;
+        if (!available()) return false;
         busy = true;
         Thread worker = new Thread(() -> {
             try { work.run(); }

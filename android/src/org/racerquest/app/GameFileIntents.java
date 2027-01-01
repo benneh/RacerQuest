@@ -16,6 +16,11 @@ public final class GameFileIntents {
     public static Intent allAccess() {
         return new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
     }
+    /** The 8x community pack. Its files are never part of this app. */
+    public static Intent texturePackPage() {
+        return new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.moddb.com/mods/star-wars-ep1racer-hd-redraw"
+                + "/addons/swe1r-hd-redraw-13-gog-8x-textures")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
     public static Intent chooseZip() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);

@@ -102,5 +102,9 @@ int main() {
     shot=film.update(FilmCamera::LookBack,0,{},{},{},0,ahead,wall);
     assert(shot.m[14]==4);
     std::cout << "Film camera checks passed\n";
+    assert(travelYaw({0,10,0},.7f)==.7f);
+    assert(std::abs(travelYaw({0,500,0},.5f))<.001f);
+    assert(std::abs(travelYaw({0,500,0},6.2831853f+.5f)-6.2831853f)<.001f);
+    assert(std::abs(travelYaw({0,-500,0},0))<=1.001f);
     std::cout << "Follow camera checks passed\n";
 }

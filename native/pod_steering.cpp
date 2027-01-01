@@ -38,10 +38,12 @@ PodSteeringPose updateOriginalPodSteering(PodSteeringState &s, const PodSteering
     };
     const float control = step(0, difference * 40, 0, 75, 75, -40, 40);
     const float brake = step(1, 0, 45, 20, 50, 0, 30);
-    const float a = step(2, difference * 30, 45, 20, 50, 0, 30);
-    const float b = step(3, (right - left) * 30, 45, 20, 50, 0, 30);
-    const float c = step(4, difference * 30, 45, 80, 80, 0, 30);
-    const float d = step(5, (right - left) * 30, 45, 80, 80, 0, 30);
+    const float leftFlap = in.airBrakes[0] < 0 ? right - left : in.airBrakes[0];
+    const float rightFlap = in.airBrakes[1] < 0 ? difference : in.airBrakes[1];
+    const float a = step(2, rightFlap * 30, 45, 20, 50, 0, 30);
+    const float b = step(3, leftFlap * 30, 45, 20, 50, 0, 30);
+    const float c = step(4, rightFlap * 30, 45, 80, 80, 0, 30);
+    const float d = step(5, leftFlap * 30, 45, 80, 80, 0, 30);
     const float spinSpeed = std::clamp(in.speed + in.speed, 100.f, 700.f);
     double angle = double(s.rotor) + dt * spinSpeed;
     if (angle < -180)

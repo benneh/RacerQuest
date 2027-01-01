@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 #include "racer_data.hpp"
+#include <cstring>
 #include <GLES3/gl3.h>
 #include <openxr/openxr.h>
 namespace rq {
@@ -191,7 +192,8 @@ struct SceneLighting {
     RenderLight lastLight;
     bool hasLight = false;
     GLint reference = -1, referenceNormal = -1;
-    bool hadReference = true;
+    bool hadReference = true, hasNormal = false;
+    Mat4 lastWorld;
     void set(const RenderLight &light = {}) {
         const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
         if (!hasLight || !same(lastLight.ambient, light.ambient))
@@ -220,6 +222,7 @@ struct SceneLighting {
         reference = glGetUniformLocation(shader, "referenceTransform");
         referenceNormal = glGetUniformLocation(shader, "referenceNormal");
         hadReference = true;
+        hasNormal = false;
         hasLight = false;
         set();
         lastEnabled = -1;
@@ -241,7 +244,10 @@ struct SceneLighting {
             glUniform1i(enabled, lit);
             lastEnabled = lit;
         }
-        if (lit) {
+        // Pieces of one pod part share their placement, so skip repeated uploads.
+        if (lit && (!hasNormal || std::memcmp(lastWorld.m, world.m, sizeof(world.m)))) {
+            lastWorld = world;
+            hasNormal = true;
             const auto inverse = inverseAffine(world);
             const float matrix[] = {inverse.m[0], inverse.m[4], inverse.m[8], inverse.m[1], inverse.m[5],
                                     inverse.m[9], inverse.m[2], inverse.m[6], inverse.m[10]};
@@ -255,16 +261,45 @@ static void destroy(GpuMesh &g) {
     glDeleteBuffers(1, &g.ibo);
     g = {};
 }
+inline bool hasGlExtension(const char *name) {
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; ++i) {
+        const auto *found = reinterpret_cast<const char *>(glGetStringi(GL_EXTENSIONS, GLuint(i)));
+        if (found && std::string(found) == name)
+            return true;
+    }
+    return false;
+}
+inline void uploadHdLevels(const HdTexture &hd) {
+    constexpr GLenum astc4x4 = 0x93B0, decodePrecision = 0x8F69;
+    static const bool eightBitDecode = hasGlExtension("GL_EXT_texture_compression_astc_decode_mode");
+    if (eightBitDecode)
+        glTexParameteri(GL_TEXTURE_2D, decodePrecision, GL_RGBA8);
+    for (unsigned i = 0; i < hd.levelCount(); ++i) {
+        const auto level = hd.level(i);
+        glCompressedTexImage2D(GL_TEXTURE_2D, GLint(i), astc4x4, level.width, level.height, 0,
+                               GLsizei(level.blocks.size()), level.blocks.data());
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(hd.levelCount() - 1));
+    if (hd.alphaFromIntensity)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+}
 static GLuint uploadTexture(const Texture &t, bool mipmap = true) {
     GLuint tex;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
+    static const bool astc = hasGlExtension("GL_KHR_texture_compression_astc_ldr");
+    const bool hd = t.hd && astc;
+    if (hd)
+        uploadHdLevels(*t.hd);
+    else
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, t.width, t.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, t.rgba.data());
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, t.clampS ? GL_CLAMP_TO_EDGE : GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, t.clampT ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-    if (mipmap)
+    if (mipmap && !hd)
         glGenerateMipmap(GL_TEXTURE_2D);
     return tex;
 }

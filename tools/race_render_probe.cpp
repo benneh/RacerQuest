@@ -91,12 +91,97 @@ struct RaceRenderProbe {
         std::cout<<"PASS RADAR_RENDER eye_comparisons="<<comparisons<<" changed_eyes="<<changedEyes
                  <<";settings cycle/save,nonblocking pending/reset rejection,pause and gameplay RNG isolation;not live Touch/comfort\n";return 0;
     }
+    // HOTAS throttles from every racer's seat, through the real App code.
+    inline static bool throttleMode=false;
+    static int throttleViews(App &a,const std::string &exe,const std::string &assets,const std::string &output,int size) {
+        a.settings.enhancements=true;a.settings.raceView=0;a.settings.raceDisplay=0;a.settings.steeringMode=6;a.settings.showRadar=false;a.menu=false;
+        a.gridIntroduction.active=false;require(a.throttlesVisible(),"Throttles are not available");
+        const XrFovf fov{-.8f,.8f,.6f,-1.f};std::array<std::array<Mat4,3>,2> beams{};std::array<Mat4,2> plumes{};unsigned checks=0;
+        const auto place=[](float z){return std::array<Vec3,2>{Vec3{-.27f,-.45f,z},Vec3{.27f,-.45f,z}};};
+        for(unsigned pilot=0;pilot<23;++pilot) {
+            auto pod=loadPodModel(assets,readPodModelIds(exe,pilot).detailed);const auto instruments=preparePlayerCockpit(pod,pilot);a.throttlesOnPod=throttleMount(pod,pilot);
+            a.activePilot=pilot;a.podMotion=preparePlayerPodMotion(exe,pilot,pod);a.podOffsets=readPodVisualOffsets(exe,pilot);
+            a.seatedEye=pod.seatedEye;a.seatLift=pod.seatLift;a.podSteering={};a.podSteeringPose={};
+            const Track *parts[]{&pod.rightEngine,&pod.leftEngine,&pod.cockpit,&pod.rightSecondaryEngine,&pod.leftSecondaryEngine};
+            for(unsigned i=0;i<5;++i){a.podParts[i].clear();while(a.podParts[i].uploadNext(*parts[i])){}}
+            for(auto &cable:a.cableMeshes)destroy(cable);
+            destroy(a.dashboardMesh);a.dashboardMesh=upload(instruments);a.podMotion.reset(a.vehicle->animationInput());
+            // Right hand at rest and left hand back, as in a left turn.
+            a.tiltSteering.reset();a.tiltSteering.forgetThrottleRest();float value=0;unsigned returned=0;auto hands=place(-.25f);const float slide=ThrottleLevers::travel(60);
+            for(unsigned i=0;i<120;++i)require(a.tiltSteering.updateThrottles(hands,{true,true},60,.01f,value,returned),"Probe throttles failed");
+            if(!std::getenv("RQ_REST"))hands[0].z+=slide;require(a.tiltSteering.updateThrottles(hands,{true,true},60,.01f,value,returned),"Probe throttles did not move");
+            a.moveThrottles({},.01f);
+            for(unsigned hand=0;hand<2;++hand){const auto &mount=a.throttlesOnPod;const Vec3 eye=pod.seatedEye+Vec3{0,0,pod.seatLift},m=gameToVR(mount.pivot[hand]-eye)*50;std::cout<<"MOUNT pilot="<<pilot<<" hand="<<hand<<" console="<<mount.console<<" pivot_from_eye_m="<<m.x<<','<<m.y<<','<<m.z<<'\n';}
+            a.driveBody=podBodyPose(a.vehicle->position,a.vehicle->forward,a.vehicle->up);
+            for(unsigned frame=0;frame<120;++frame)a.prepareRaceVisuals(1.f/120,size_t(a.raceField->localIndex()));
+            // Looking ahead, then down at the controls: a pod's own handles are close to the seat.
+            std::array<unsigned,2> best{};
+            for(unsigned down=0;down<2;++down){
+            Mat4 tilt;const float pitch=down?-.95f:0;tilt.m[5]=tilt.m[10]=std::cos(pitch);tilt.m[6]=std::sin(pitch);tilt.m[9]=-tilt.m[6];
+            const auto camera=Mat4::translation(a.position*50)*Mat4::yaw(a.yaw)*tilt;
+            const auto pv=projection(fov,10000)*inverseRigid(camera)*uniformScale(50);
+            auto render=[&](bool shown){a.settings.throttleLevers=shown;glViewport(0,0,size,size);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);glUseProgram(a.shaderProgram);glActiveTexture(GL_TEXTURE0);glUniform1i(glGetUniformLocation(a.shaderProgram,"image"),0);glUniform1f(a.brightnessLocation,1);glClearColor(.1f,.1f,.15f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+                a.drawRaceWorld(pv,camera,fov,50,{camera.m[12]/50,camera.m[13]/50,camera.m[14]/50},1,beams,plumes,size_t(a.raceField->localIndex()));
+                std::vector<uint8_t> pixels(size*size*4);glReadPixels(0,0,size,size,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());require(glGetError()==GL_NO_ERROR,"Throttle GLES error");return pixels;};
+            const auto shown=render(true),hidden=render(false);std::array<unsigned,2> changed{};
+            for(int y=0;y<size;++y)for(int x=0;x<size;++x){const size_t p=size_t(y*size+x)*4;changed[x>=size/2]+=shown[p]!=hidden[p]||shown[p+1]!=hidden[p+1]||shown[p+2]!=hidden[p+2];}
+            std::ofstream image(output+(down?"/look-down-":"/throttles-")+std::to_string(pilot)+".ppm",std::ios::binary);image<<"P6\n"<<size<<' '<<size<<"\n255\n";for(int y=size-1;y>=0;--y)for(int x=0;x<size;++x)image.write((const char*)&shown[(y*size+x)*4],3);
+            a.settings.throttleLevers=true;for(int mode=0;mode<7;++mode){a.settings.steeringMode=mode;require(a.throttlesVisible(),"Levers depend on the steering mode");}a.settings.raceView=2;require(!a.throttlesVisible(),"Levers in a follow view");a.settings.raceView=4;require(a.throttlesVisible(),"No levers in the immersive cockpit");a.settings.raceView=0;
+            std::cout<<"THROTTLE_VIEW pilot="<<pilot<<" down="<<down<<" changed_pixels="<<changed[0]<<','<<changed[1]<<'\n';for(unsigned i=0;i<2;++i)best[i]=std::max(best[i],changed[i]);
+            }
+            checks+=best[0]>3000&&best[1]>3000;
+        }
+        std::cout<<(checks==23?"PASS":"FAIL")<<" THROTTLE_RENDER clear_views="<<checks<<"/23\n";return checks==23?0:1;
+    }
     // The original race HUD through the real App code, in every race view.
     static int hudViews(App &a,const std::string &output,int size) {
         TrackQueries world(*a.collision);
         a.settings.enhancements=true;a.settings.raceDisplay=1;a.menu=false;a.timedDriving=true;a.resetRaceHud();
+        // The 3, 2, 1 symbols at the race start, with each race display and in each view.
+        a.updateRaceCountdown();require(!a.raceCountdownMesh.count,"Countdown symbol before three seconds");
+        const struct {float time;int display,view;} starts[]{{2.98f,1,0},{2.6f,0,0},{1.95f,2,2},{1.4f,1,4},{.9f,0,0},{.5f,1,0}};
+        auto check=[&](const std::string &name,int display,int view,double low,double high) {
+            a.settings.raceDisplay=display;a.settings.raceView=view;
+            a.driveBody=podBodyPose(a.vehicle->position,a.vehicle->forward,a.vehicle->up);a.followCamera.reset();
+            const auto seed=a.raceField->raceRandom().state;
+            for(unsigned frame=0;frame<120;++frame)a.prepareRaceVisuals(1.f/120,size_t(a.raceField->localIndex()));
+            require(a.raceCountdownMesh.count&&a.raceField->raceRandom().state==seed,"Countdown symbol missing, or it changed gameplay RNG");
+            const XrFovf fov{-.8f,.8f,.8f,-.8f};std::array<std::array<Mat4,3>,2> beams{};std::array<Mat4,2> plumes{};
+            for(unsigned eye=0;eye<2;++eye) {
+                const auto offset=Mat4::translation({eye?.032f:-.032f,0,0});auto camera=Mat4::translation(a.position*50)*Mat4::yaw(a.yaw)*offset;
+                if(view==4){camera=immersivePodView(a.podMotion,a.seatedEye,a.seatLift);for(unsigned i=12;i<15;++i)camera.m[i]*=50;camera=camera*offset;}
+                const auto pv=projection(fov,10000)*inverseRigid(camera)*uniformScale(50),localPV=projection(fov)*inverseRigid(offset);
+                auto render=[&](bool symbol){glViewport(0,0,size,size);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);glUseProgram(a.shaderProgram);glActiveTexture(GL_TEXTURE0);glUniform1i(glGetUniformLocation(a.shaderProgram,"image"),0);glUniform1f(a.brightnessLocation,1);glClearColor(.1f,.1f,.15f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+                    a.drawRaceWorld(pv,camera,fov,50,{camera.m[12]/50,camera.m[13]/50,camera.m[14]/50},1,beams,plumes,0);a.drawRaceHud(localPV);if(symbol)a.drawRaceCountdown(localPV);require(glIsEnabled(GL_DEPTH_TEST),"Countdown left depth testing off");
+                    std::vector<uint8_t> pixels(size*size*4);glReadPixels(0,0,size,size,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());require(glGetError()==GL_NO_ERROR,"Countdown GLES error");return pixels;};
+                const auto shown=render(true),hidden=render(false);unsigned changed=0;double across=0,up=0;
+                for(int y=0;y<size;++y)for(int x=0;x<size;++x){const size_t p=size_t(y*size+x)*4;if(shown[p]!=hidden[p]||shown[p+1]!=hidden[p+1]||shown[p+2]!=hidden[p+2]){++changed;across+=x;up+=y;}}
+                require(changed>50,"Countdown symbol drew too few pixels");across=across/changed/size;up=up/changed/size;
+                require(across>.42&&across<.58&&up>low&&up<high,"Countdown symbol is not in the middle of the view");
+                a.menu=true;require(!a.raceCountdownVisible(),"Countdown symbol stayed over a menu");a.menu=false;
+                std::ofstream image(output+"/"+name+"-eye"+std::to_string(eye)+".ppm",std::ios::binary);image<<"P6\n"<<size<<' '<<size<<"\n255\n";for(int y=size-1;y>=0;--y)for(int x=0;x<size;++x)image.write((const char*)&shown[(y*size+x)*4],3);
+                std::cout<<"COUNTDOWN_VIEW "<<name<<" display="<<display<<" view="<<view<<" eye="<<eye<<" changed_pixels="<<changed<<" centre="<<across<<','<<up<<'\n';
+            }
+        };
+        for(const auto &start:starts) {
+            for(unsigned step=0;step<400&&a.vehicle->race().clock.time>start.time;++step)require(a.raceField->step(world,{},1./120),"Countdown step failed");
+            check("countdown-"+std::to_string(int(start.time*100)),start.display,start.view,.45,.6);
+        }
+        a.settings.raceDisplay=1;a.settings.raceView=0;
         require(a.raceHudVisible(),"Original HUD is not available");
         for(unsigned step=0;step<1200&&a.vehicle->race().countdown();++step)require(a.raceField->step(world,{},1./120),"HUD countdown failed");
+        a.updateRaceCountdown();require(!a.raceCountdownMesh.count,"Countdown symbol stayed after Go");
+        { // The final lap message, two laps in, with each race display and in each view.
+            auto &score=const_cast<TimedRace &>(a.vehicle->race()).score;const auto before=score;
+            score.completedLaps=a.vehicle->race().lapCount-1;auto &lap=score.lapTimes[score.completedLaps];score.lapTimes[0]=71.25f;score.lapTimes[1]=70;
+            lap=.1f;check("final-lap-hud",1,0,.54,.64);lap=.8f;check("final-lap-dashboard",0,0,.54,.64);
+            lap=1.2f;check("final-lap-follow",2,2,.54,.64);lap=.5f;check("final-lap-immersion",1,4,.54,.64);
+            std::set<int> steps;for(int i=0;i<120;++i){lap=.2f+i/120.f;a.updateRaceCountdown();steps.insert(a.raceCountdownStep);}
+            require(steps.size()>=59&&steps.size()<=62,"Final lap colours do not follow the original frame rate");
+            lap=2.01f;a.updateRaceCountdown();require(!a.raceCountdownMesh.count,"Final lap message stayed too long");
+            score.completedLaps-=1;score.lapTimes[score.completedLaps]=.5f;a.updateRaceCountdown();require(!a.raceCountdownMesh.count,"Final lap message a lap early");
+            score=before;a.settings.raceDisplay=1;a.settings.raceView=0;
+        }
         DrivingInput controls{};controls.throttle=1;
         for(unsigned step=0;step<360;++step)require(a.raceField->step(world,controls,1./120),"HUD drive failed");
         const auto gameplaySeed=a.raceField->raceRandom().state;const XrFovf fov{-.8f,.8f,.8f,-.8f};
@@ -471,6 +556,29 @@ struct RaceRenderProbe {
             a.raceField->setTrackFireHandler(slot,[&](const RouteCursor &cursor,float speed,OriginalRandom &random){a.trackFire.schedule(speed,random,[&](float offset){return routePoseAtOffset(a.track.route,cursor,offset).position;});});
         }
         updateOriginalBinderIgnition(a.binderIgnition,1000,0,a.vehicle->motionState().speed.flags0,0);
+        // RQ_RIVALS loads the detailed rival pods that the live race draws nearby.
+        if(std::getenv("RQ_RIVALS")) {
+            for(auto &visual:a.detailedOpponents)visual.clear();
+            a.detailedOpponents.clear();a.detailedOpponents.resize(a.raceField->size());
+            for(unsigned slot=1;slot<a.raceField->size();++slot) {
+                auto &visual=a.detailedOpponents[slot];const unsigned pilot=a.raceField->roster()[slot].pilot;const auto ids=readPodModelIds(exe,pilot);
+                visual.available=true;visual.pilot=pilot;
+                visual.pod=parsePodModel(mergeAlternateModel(models.asset(ids.detailed,2,1),models.asset(ids.alternate,2,1),models.asset(ids.alternate,2,0)),textureBlock);
+                visual.cables=preparePlayerPodCables(exe,pilot,visual.pod);visual.motion=preparePlayerPodMotion(exe,pilot,visual.pod);
+                visual.plumeProfile=readEnginePlumeProfile(exe,pilot);visual.exhaustRandom.state=0x2750250u+slot*0x10001u+pilot;
+                // RQ_JOIN joins their pieces like the live loader; RQ_COMPARE_JOIN keeps both.
+                static const bool join=std::getenv("RQ_JOIN")!=nullptr;size_t before=0,saved=0,nodes=0;
+                for(auto *part:{&visual.pod.rightEngine,&visual.pod.leftEngine,&visual.pod.cockpit,&visual.pod.rightSecondaryEngine,&visual.pod.leftSecondaryEngine}){before+=part->meshes.size();nodes+=part->transformNodes.size();if(join)saved+=joinPodMeshes(*part);}
+                std::set<int> anchors;size_t blended=0,textures=0;for(auto *part:{&visual.pod.rightEngine,&visual.pod.leftEngine,&visual.pod.cockpit,&visual.pod.rightSecondaryEngine,&visual.pod.leftSecondaryEngine}){textures+=part->textures.size();for(const auto &mesh:part->meshes){blended+=!joinableMesh(mesh);anchors.insert(int(part-&visual.pod.rightEngine)*1000+meshMotion(*part,mesh).anchor);}}
+                std::cout<<"RIVAL_PIECES slot="<<slot<<" pilot="<<pilot<<" pieces="<<before<<" after="<<before-saved<<" separate="<<blended<<" textures="<<textures<<" anchors="<<anchors.size()<<" nodes="<<nodes<<'\n';
+                const Track *sources[]{&visual.pod.rightEngine,&visual.pod.leftEngine,&visual.pod.cockpit,&visual.pod.rightSecondaryEngine,&visual.pod.leftSecondaryEngine};
+                for(unsigned i=0;i<5;++i)uploadPart(visual.parts[i],*sources[i]);
+                for(unsigned i=0;i<3;++i)uploadPart(visual.shadows[i],visual.pod.shadows[i]);
+                for(unsigned i=0;i<2;++i)uploadPart(visual.plumeParts[i],visual.pod.plumes[i].geometry);
+                visual.motion.reset(a.raceField->vehicle(slot).animationInput());visual.cables.update(0,visual.motion.parts);
+                for(unsigned i=0;i<4;++i)if(!visual.cables.meshes[i].vertices.empty())visual.cableMeshes[i]=upload(visual.cables.meshes[i]);
+            }
+        }
         dashboardAsyncChecks(a);
         require(a.gpuTimer.available(),"GPU timer unsupported");
         const XrFovf fov{-.85f,.8f,.82f,-.78f};constexpr double dt=1./120;
@@ -509,6 +617,7 @@ struct RaceRenderProbe {
             a.dashboardTexture=previous;return false;
         };
         bool smooth=std::getenv("RQ_SMOOTH")!=nullptr;
+        unsigned variant=0;std::array<std::array<double,3>,11> ablation{};
         // Compare the sun, and the depth it reads, with and without antialiasing.
         const bool compareSmooth=std::getenv("RQ_COMPARE_SMOOTH")!=nullptr;
         if(compareSmooth&&std::getenv("RQ_REPEAT_SOLID"))repeatSolid=unsigned(std::stoul(std::getenv("RQ_REPEAT_SOLID")));
@@ -562,6 +671,17 @@ struct RaceRenderProbe {
             a.placeRaceScenery();a.advanceRaceTextures(float(dt));
             a.driveBody=podBodyPose(a.vehicle->position,a.vehicle->forward,a.vehicle->up);
             a.prepareRaceVisuals(float(dt),0);
+            // RQ_PACK sprays sparks from every detailed pod, as in a starting pack
+            // full of contacts, so their worst case can be timed on any course.
+            static const bool pack=std::getenv("RQ_PACK")!=nullptr;
+            if(pack)for(size_t slot=0;slot<a.raceField->size();++slot)for(unsigned kind=0;kind<2;++kind) {
+                if(slot!=0&&(slot>=a.detailedOpponents.size()||!a.detailedOpponents[slot].available))continue;
+                const auto &car=a.raceField->vehicle(slot);
+                const Vec3 side=normalize(cross(car.forward,car.up));
+                auto contact=originalPodContactSpray(slot==0?car.engineEffectPosition(1+kind):car.position,car.forward,side);if(!kind)contact.size=.4f;auto spray=originalScrapeSpray(contact,a.scrapeLightRandom);
+                for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)spray.m[col*4+row]*=kind?2:3;
+                a.scrapeVisible[slot][kind]=true;a.scrapeTransforms[slot][kind]=gameTransformToVR(spray);
+            }
             if(traceDashboard)dashboardTransfer=&dashboardTransfers.at(frame);
             const auto dashboardStart=std::chrono::steady_clock::now();pollDashboard();
             // The experiment publishes through the ring-aware poll above; a
@@ -573,6 +693,13 @@ struct RaceRenderProbe {
             updateEnergyBinderAnimation(a.binder,dt);
             for(unsigned i=0;i<a.binderPart.meshes.size();++i)a.binderPart.meshes[i].textureMirror=a.binder.geometry.meshes[i].textureMirror;
             auto camera=Mat4::translation(a.position*50+Vec3{0,a.settings.height,0})*Mat4::yaw(a.yaw+.8f*std::sin(float(frame)*float(dt)*.6f));
+            // RQ_FOLLOW watches the pack from behind one racer, like the live follow views.
+            static const char *follow=std::getenv("RQ_FOLLOW");static FollowCamera chase;
+            if(follow) {
+                const auto &car=a.raceField->vehicle(size_t(std::stoul(follow)));const char *mode=std::getenv("RQ_FOLLOW_VIEW");
+                const auto seen=chase.update(Vec3{car.position.x*.01f,car.position.z*.01f,-car.position.y*.01f}*50,std::atan2(-car.forward.x,car.forward.y),mode?std::stoi(mode):2,float(dt));
+                camera=Mat4::translation(seen.position+Vec3{0,a.settings.height,0})*Mat4::yaw(seen.yaw);
+            }
             if(sunView){Vec3 direction=a.courseSuns.front().position+a.courseSuns.back().position;if(a.activeMirrored)direction.x=-direction.x;const auto facing=podBodyPose({},normalize(direction),{0,0,1});for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)camera.m[col*4+row]=facing.m[col*4+row];}
             a.updateWeather(float(dt),camera,50,{std::max(-std::tan(fov.angleLeft),std::tan(fov.angleRight)),std::max(-std::tan(fov.angleDown),std::tan(fov.angleUp))});
             const unsigned weatherQuads=a.weatherPart.meshes.empty()?0:unsigned(a.weatherPart.meshes[0].count/6);
@@ -587,27 +714,68 @@ struct RaceRenderProbe {
                 a.resolveEye();glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&colour);glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&depth);
                 // RQ_DEPTH_TEXTURE selects the depth storage used up to build 214.
                 static const bool depthTexture=std::getenv("RQ_DEPTH_TEXTURE")!=nullptr;a.smoothWorld=false;
-                if(smooth)require(depthTexture?a.smoothEye(GLuint(colour),GLuint(depth)):a.beginSmoothWorld(GLuint(colour),GLuint(depth),size,size),"Antialiasing unavailable");
+                if(smooth&&variant!=6)require(depthTexture?a.smoothEye(GLuint(colour),GLuint(depth)):a.beginSmoothWorld(GLuint(colour),GLuint(depth),size,size),"Antialiasing unavailable");
                 // The live app draws into a scissored part of a larger eye image.
-                glViewport(0,0,eyeSize,eyeSize);glScissor(0,0,eyeSize,eyeSize);if(compareSmooth)glEnable(GL_SCISSOR_TEST);else glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);glActiveTexture(GL_TEXTURE0);glUniform1i(glGetUniformLocation(a.shaderProgram,"image"),0);
+                const int drawn=variant==10?eyeSize/2:eyeSize;glViewport(0,0,drawn,drawn);glScissor(0,0,drawn,drawn);if(compareSmooth||variant==10)glEnable(GL_SCISSOR_TEST);else glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);glActiveTexture(GL_TEXTURE0);glUniform1i(glGetUniformLocation(a.shaderProgram,"image"),0);
                 const auto clear=a.courseEnvironment.background;glClearColor(clear.x,clear.y,clear.z,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
                 glUniform1f(a.brightnessLocation,1);a.fog.set(a.courseEnvironment.fog(),.5f);a.lighting.set();
                 const auto eyeCamera=camera*Mat4::translation({eye?.032f:-.032f,0,0});const Vec3 cam{eyeCamera.m[12]/50,eyeCamera.m[13]/50,eyeCamera.m[14]/50};
                 const auto pv=projection(fov,a.courseEnvironment.farDistance*.5f)*inverseRigid(eyeCamera)*uniformScale(50);
+                // RQ_ONEPASS draws like the live app, with the previous frame's sun counts.
+                static const bool onePass=std::getenv("RQ_ONEPASS")!=nullptr;
+                a.raceEye=(onePass||variant==3)&&variant!=12?int(eye):-1;
                 a.drawRaceWorld(pv,eyeCamera,fov,50,cam,1,beams,plumes,0);
                 if(inspectDepth)inspectDepth(GLuint(colour),GLuint(depth));
                 // Stand in for the live controller pass that follows the world.
-                if(smooth)a.smoothEye(GLuint(colour),GLuint(depth));
+                if(smooth&&(variant!=5||std::getenv("RQ_PARTS")))a.smoothEye(GLuint(colour),GLuint(depth));
                 a.draw(a.dashboardMesh,a.dashboardTexture,projection(fov)*Mat4::translation({0,-.3f,-.8f}));
                 const GLenum unusedDepth=GL_DEPTH_ATTACHMENT;glInvalidateFramebuffer(GL_FRAMEBUFFER,1,&unusedDepth);
             };
-            const auto submitStart=std::chrono::steady_clock::now();
+            // RQ_ABLATE leaves out one cost per frame in turn, so every variant sees the same race.
+            static const bool ablate=std::getenv("RQ_ABLATE")!=nullptr;const auto normal=a.settings;
+            // RQ_PARTS leaves out parts of the pack instead.
+            static const bool parts=std::getenv("RQ_PARTS")!=nullptr;
+            std::vector<unsigned> plumeMask;std::vector<GpuMesh> scenery;std::vector<std::vector<GLuint>> cables;auto field=decltype(a.opponentParts){};
+            if(ablate&&parts) {
+                variant=frame%11;auto &s=a.settings;
+                if(variant==1)for(auto &v:a.detailedOpponents){plumeMask.push_back(v.plumePose.visible);v.plumePose.visible=0;}
+                if(variant==2)s.dynamicVehicleShadows=false;
+                if(variant==3)s.podReflections=false;
+                if(variant==4)for(auto &v:a.detailedOpponents){cables.emplace_back();for(auto &c:v.cableMeshes){cables.back().push_back(c.vao);c.vao=0;}}
+                if(variant==5){s.animatedRivals=false;s.dynamicVehicleShadows=false;field.resize(a.opponentParts.size());std::swap(field,a.opponentParts);}
+                if(variant==7){s.animatedRivals=false;s.fullRivalDetail=false;}
+                if(variant==8){s.sunEffects=false;s.sceneryLights=false;}
+                if(variant==9)std::swap(scenery,a.meshes);
+            } else if(ablate) {
+                variant=frame%11;auto &s=a.settings;if(pack&&variant==8)a.scrapeVisible={};
+                if(variant==1||variant==4||variant==5)s.sunEffects=false;
+                if(variant==2||variant==4||variant==5)s.sceneryLights=false;
+                if(variant==7){s.dynamicVehicleShadows=false;s.podReflections=false;}
+                if(variant==8&&!pack)s.fullSceneryDistance=false;
+                if(variant==9){s.animatedRivals=false;s.fullRivalDetail=false;}
+            }
+            const auto submitStart=std::chrono::steady_clock::now();double drawMs=0;
             if(renderFrame) {
+                if(!ablate||variant==3||parts)a.overlaySeen.nextFrame();if(parts&&variant==0)drawCalls=triangles=0;
                 a.gpuTimer.beginFrame();
                 for(unsigned eye=0;eye<2;++eye){a.gpuTimer.beginEye(eye);render(eye);a.gpuTimer.endEye();glFlush();}
                 a.gpuTimer.endFrame();++sampledPairs;
+                // Timer queries miss work outside them, so optionally time each whole frame.
+                static const bool finish=std::getenv("RQ_FINISH")!=nullptr;drawMs=milliseconds(submitStart);if(finish)glFinish();
                 sunFrames+=a.lastSunDrawCount>0;skyHiddenFrames+=!a.courseEnvironment.skyVisible();
                 lightFrames+=a.lastLightCandidateCount>0;peakLightCandidates=std::max(peakLightCandidates,a.lastLightCandidateCount);
+            }
+            if(ablate&&parts) {
+                if(variant==1)for(size_t i=0;i<plumeMask.size();++i)a.detailedOpponents[i].plumePose.visible=plumeMask[i];
+                if(variant==4)for(size_t i=0;i<cables.size();++i){size_t n=0;for(auto &c:a.detailedOpponents[i].cableMeshes)c.vao=cables[i][n++];}
+                if(variant==5)std::swap(field,a.opponentParts);
+                if(variant==9)std::swap(scenery,a.meshes);
+                if(variant==0&&frame%55==0){if(follow){const auto &car=a.raceField->vehicle(size_t(std::stoul(follow)));std::cout<<"FOLLOW car="<<car.position.x<<','<<car.position.y<<','<<car.position.z<<" forward="<<car.forward.x<<','<<car.forward.y<<','<<car.forward.z<<" camera="<<camera.m[12]/50<<','<<camera.m[13]/50<<','<<camera.m[14]/50<<" seat="<<a.position.x<<','<<a.position.y<<','<<a.position.z<<" seat_yaw="<<a.yaw<<" car0_forward="<<a.vehicle->forward.x<<','<<a.vehicle->forward.y<<','<<a.vehicle->forward.z<<" car0="<<a.vehicle->position.x<<','<<a.vehicle->position.y<<','<<a.vehicle->position.z<<" speed="<<car.speed<<'\n';}unsigned flames=0,detailed=0;for(const auto &v:a.detailedOpponents){detailed+=v.available&&v.motion.initialized;flames+=(v.plumePose.visible&1)+(v.plumePose.visible>>1&1);}std::cout<<"PACK frame="<<frame<<" draws="<<drawCalls<<" triangles="<<triangles<<" plumes="<<flames<<" detailed="<<detailed<<'\n';}
+            }
+            if(ablate) {
+                auto &sum=ablation[variant];sum[0]+=milliseconds(submitStart);sum[1]+=drawMs;++sum[2];
+                a.settings=normal;variant=0;
+                if((frame+1)%(parts?240:600)==0){for(unsigned v=0;v<11;++v)std::cout<<"ABLATE second="<<(frame+1)/120<<" progress="<<a.vehicle->lapProgress<<" speed="<<a.vehicle->speed<<" variant="<<v<<" whole_ms="<<ablation[v][0]/ablation[v][2]<<" draw_ms="<<ablation[v][1]/ablation[v][2]<<" frames="<<ablation[v][2]<<'\n';std::cout<<std::flush;ablation={};}
             }
             submission.push_back(milliseconds(submitStart));total.push_back(milliseconds(begin));overBudget+=total.back()>1000./120;
             if(!fullRace&&total.back()>1000./120)std::cout<<"MOVING_SPIKE model="<<model<<" frame="<<frame+1<<" cpu_ms="<<total.back()<<" simulation_ms="<<simulation.back()<<" presentation_ms="<<presentation.back()<<" submission_ms="<<submission.back()<<" dashboard_ms="<<dashboardMs<<" geometry_and_other_ms="<<total.back()-simulation.back()-presentation.back()-submission.back()<<'\n';
@@ -632,6 +800,24 @@ struct RaceRenderProbe {
                     if(a.settings.sceneryLights&&a.lastLightCandidateCount){a.settings.sceneryLights=false;render(eye);++lightChecks;lightChangedEyes+=capture()!=bounded;a.settings.sceneryLights=true;render(eye);}
                 }
             }
+            // RQ_COMPARE_ONEPASS checks suns and lights drawn inside the pass against the
+            // depth-reading version of the same view, and how far a missing sun would be off.
+            static const bool compareOnePass=std::getenv("RQ_COMPARE_ONEPASS")!=nullptr;
+            if(compareOnePass&&frame%60==59)for(unsigned eye=0;eye<2;++eye) {
+                const auto normal=a.settings;std::array<std::vector<uint8_t>,3> images;
+                variant=12;render(eye);images[0]=capture();
+                variant=3;for(unsigned pass=0;pass<2;++pass){glFlush();a.overlaySeen.nextFrame();render(eye);}images[1]=capture();const unsigned suns=a.lastSunDrawCount,lights=a.lastLightCandidateCount;
+                a.settings.sunEffects=a.settings.sceneryLights=false;render(eye);images[2]=capture();a.settings=normal;variant=0;
+                std::array<unsigned,2> changed{};int worst=0;
+                for(size_t i=0;i<images[0].size();i+=4){int one=0,none=0;for(unsigned c=0;c<3;++c){one=std::max(one,std::abs(int(images[0][i+c])-int(images[1][i+c])));none=std::max(none,std::abs(int(images[0][i+c])-int(images[2][i+c])));}worst=std::max(worst,one);changed[0]+=one>8;changed[1]+=none>8;}
+                {
+                    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);glBindBuffer(GL_UNIFORM_BUFFER,a.overlaySeen.earlier());
+                    if(const auto *seen=static_cast<const GLuint *>(glMapBufferRange(GL_UNIFORM_BUFFER,0,192,GL_MAP_READ_BIT))){std::cout<<"ONEPASS_COUNTS";for(unsigned slot=0;slot<2;++slot)std::cout<<" sun"<<slot<<"="<<seen[slot]<<" area"<<slot<<"="<<a.overlaySeen.earlierArea(slot);std::cout<<" gl_error="<<glGetError()<<std::endl;}
+                    glUnmapBuffer(GL_UNIFORM_BUFFER);glBindBuffer(GL_UNIFORM_BUFFER,0);
+                }
+                std::cout<<"ONEPASS_COMPARE frame="<<frame+1<<" eye="<<eye<<" changed="<<changed[0]<<" effect_pixels="<<changed[1]<<" worst="<<worst<<" suns="<<suns<<" lights="<<lights<<std::endl;
+                if(changed[0]>2000&&frame<2400)for(unsigned picture=0;picture<2;++picture){std::ofstream out(output+"/onepass-"+std::to_string(frame+1)+"-"+std::to_string(eye)+(picture?"-new":"-old")+".ppm",std::ios::binary);out<<"P6\n"<<size<<" "<<size<<"\n255\n";for(int y=size-1;y>=0;--y)for(int x=0;x<size;++x)out.write((char*)&images[picture][(y*size+x)*4],3);}
+            }
             if(compareSmooth&&(frame%120==119||(frame>=1320&&frame%30==29)))for(unsigned eye=0;eye<2;++eye) {
                 std::array<std::vector<uint8_t>,2> images,depths,sunless;std::array<unsigned,2> sunPixels{};
                 auto timed=[&]{a.gpuTimer.beginFrame();a.gpuTimer.beginEye(eye);render(eye);a.gpuTimer.endEye();glFlush();a.gpuTimer.endFrame();};
@@ -655,7 +841,12 @@ struct RaceRenderProbe {
             }
             if(fullRace&&lapChanged){++lapSamples;savePicture(frame+1);std::cout<<"FULL_RACE_LAP model="<<model<<" frame="<<frame+1<<" lap="<<laps<<" capture_second="<<(frame+1)/120<<'\n'<<std::flush;}
             else if(!fullRace&&(frame==359||frame==1199))savePicture(frame+1);
+            // RQ_PICTURES saves both eyes twice a second, to compare two builds of one race.
+            static const bool pictures=std::getenv("RQ_PICTURES")!=nullptr;
+            if(pictures&&frame<1200&&frame%60==59)for(unsigned eye=0;eye<2;++eye){render(eye);savePicture((frame+1)*4+eye*120);}
+            if(pictures&&frame>=1200)break;
             a.raceAudioEvents={};a.scrapeSounds={};
+            if(parts&&frame>=1439)break;
             if(!fullRace)std::this_thread::sleep_until(begin+std::chrono::microseconds(8333));
             if(fullRace){require(glGetError()==GL_NO_ERROR,"Complete-race GLES error");if(finished)break;}
         }
@@ -687,6 +878,7 @@ struct RaceRenderProbe {
         require(entry!=std::end(trackCatalog),"Unknown course");
         ANativeActivity activity{};activity.internalDataPath=output.c_str();android_app host{};host.activity=&activity;
         App a(&host);a.initGL();a.menu=false;a.focused=true;a.loaded=a.driving=a.fieldRacing=true;
+        if(const char *pack=std::getenv("RQ_HD_PACK")){const char *scale=std::getenv("RQ_HD_SCALE");selectHdTextures(HdTexturePack::open(pack),scale?unsigned(std::stoul(scale)):8);}
         a.track=loadTrack(assets,entry->model,entry->spline);
         if(mirror)mirrorTrack(a.track);
         a.activeMirrored=a.mirrored=mirror;
@@ -743,7 +935,7 @@ struct RaceRenderProbe {
             if(slot==0)continue;
             visible+=originalOpponentVisible(car.motionState().speed.flags0);
             auto opponent=loadOpponentModel(assets,readPodModelIds(exe,a.raceField->roster()[slot].pilot).opponent);
-            for(unsigned lod=0;lod<2;++lod)uploadPart(a.opponentParts[slot][lod],opponent.lod[lod]);
+            for(unsigned lod=0;lod<2;++lod){if(std::getenv("RQ_JOIN"))joinPodMeshes(opponent.lod[lod]);uploadPart(a.opponentParts[slot][lod],opponent.lod[lod]);}
         }
         require(visible==11,"Grid does not expose all11 opponents");
         if(shadowViewMode) {
@@ -785,6 +977,7 @@ struct RaceRenderProbe {
         GLint samples=0;glGetIntegerv(GL_SAMPLES,&samples);
         if(radarMode)return radarViews(a,output,size);
         if(hudMode)return hudViews(a,output,size);
+        if(throttleMode)return throttleViews(a,exe,assets,output,size);
         if(flameMode)return flameViews(a,assets,output,size);
         if(startTransitionMode){const int result=startTransitionViews(a,exe,route,course,size);glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&depth);glDeleteTextures(1,&colour);return result;}
         if(reflectionViewMode){const int result=reflectionViews(a,output,model,size);glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&depth);glDeleteTextures(1,&colour);return result;}
@@ -850,4 +1043,4 @@ struct RaceRenderProbe {
         return 0;
     }
 };
-int main(int argc,char **argv){try{if(argc==6&&std::string(argv[5])=="hud-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,false,false,false,true);if(argc==6&&(std::string(argv[5])=="radar-views"||std::string(argv[5])=="mirror-radar-views"))return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,std::string(argv[5])=="mirror-radar-views",false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="flame-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="start-transition")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="reflection-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="shadow-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="light-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,true);if(argc==5&&std::string(argv[4])=="weather")return RaceRenderProbe::weatherOnly(argv[1],argv[2],argv[3]);if(argc<5||argc>8)throw std::runtime_error("race_render_probe executable assets outputDirectory model [movingSeconds12..60|fullRaceLimit60..1800] [stress-effects|sun-stress|full-race] [mirror]");const unsigned seconds=argc>=6?unsigned(std::stoul(argv[5])):0;const bool sun=argc>=7&&std::string(argv[6])=="sun-stress",stress=sun||argc>=7&&std::string(argv[6])=="stress-effects",full=argc>=7&&std::string(argv[6])=="full-race",mirror=argc==8&&full&&std::string(argv[7])=="mirror";if(argc>=6&&(seconds<(full?60u:12u)||seconds>(full?1800u:60u))||argc>=7&&!stress&&!full||argc==8&&!mirror)throw std::runtime_error("Invalid moving duration/mode");return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),seconds,stress,full,mirror,sun);}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char **argv){try{if(argc==6&&std::string(argv[5])=="throttle-views"){RaceRenderProbe::throttleMode=true;argc=5;}if(argc==6&&std::string(argv[5])=="hud-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,false,false,false,true);if(argc==6&&(std::string(argv[5])=="radar-views"||std::string(argv[5])=="mirror-radar-views"))return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,std::string(argv[5])=="mirror-radar-views",false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="flame-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="start-transition")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="reflection-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="shadow-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,false,true);if(argc==6&&std::string(argv[5])=="light-views")return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),0,false,false,false,false,true);if(argc==5&&std::string(argv[4])=="weather")return RaceRenderProbe::weatherOnly(argv[1],argv[2],argv[3]);if(argc<5||argc>8)throw std::runtime_error("race_render_probe executable assets outputDirectory model [movingSeconds12..60|fullRaceLimit60..1800] [stress-effects|sun-stress|full-race] [mirror]");const unsigned seconds=argc>=6?unsigned(std::stoul(argv[5])):0;const bool sun=argc>=7&&std::string(argv[6])=="sun-stress",stress=sun||argc>=7&&std::string(argv[6])=="stress-effects",full=argc>=7&&std::string(argv[6])=="full-race",mirror=argc==8&&full&&std::string(argv[7])=="mirror";if(argc>=6&&(seconds<(full?60u:12u)||seconds>(full?1800u:60u))||argc>=7&&!stress&&!full||argc==8&&!mirror)throw std::runtime_error("Invalid moving duration/mode");return RaceRenderProbe::run(argv[1],argv[2],argv[3],unsigned(std::stoul(argv[4])),seconds,stress,full,mirror,sun);}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

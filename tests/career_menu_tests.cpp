@@ -42,7 +42,7 @@ struct CareerMenuTest {
         a.menu=true;a.menuPage=2;
         check(a.mainMenuActions()==std::vector<int>({12,13,14,15,77,30}),"Unexpected Controls entries");
         a.menuPage=4;
-        check(a.mainMenuActions()==std::vector<int>({1,33,49,30}),"Unexpected Game Files entries");
+        check(a.mainMenuActions()==std::vector<int>({1,89,33,49,30}),"Unexpected Game Files entries");
     }
     static void namedProfiles(const std::string &exe,const std::string &root) {
         check(mkdir(root.c_str(),0700)==0,"Cannot create named App test directory");
@@ -312,7 +312,7 @@ struct CareerMenuTest {
             a.titleSettings=title;a.menuPage=0;a.selected=26;
             check(a.mainMenuActions()==(title?std::vector<int>{26,27,28,29,82,75,30}:std::vector<int>{0,26,27,28,82,75}),"Incorrect settings categories");
             a.change(1);
-            check(a.menuPage==1&&a.mainMenuActions()==std::vector<int>({5,31,50,51,52,53,86,72,73,59,87,62,63,64,65,16,22,74,56,54,30}),"Incorrect merged settings");
+            check(a.menuPage==1&&a.mainMenuActions()==std::vector<int>({5,31,50,51,52,53,86,88,72,92,73,59,87,62,63,64,65,16,22,74,56,54,30}),"Incorrect merged settings");
             check(a.panelText().find("Align Player Position")!=std::string::npos,"Alignment missing");
             a.selected=30;a.change(1);check(a.menuPage==0&&a.selected==26,"Back lost VR settings");
         }
@@ -415,7 +415,18 @@ struct CareerMenuTest {
         a.selected=53;a.change(1);check(a.settings.podReflections&&a.panelText().find("Pod reflections: on")!=std::string::npos,"Pod reflection toggle/label failed");
         a.settings.podReflections=false;a.loadSettings();check(a.settings.podReflections,"Pod reflection toggle did not persist");
         {
-            const auto page=a.menuPage;a.menuPage=1;a.selected=86;
+            const auto page=a.menuPage;a.menuPage=1;a.selected=92;
+            check(a.settings.throttleLevers&&a.panelText().find("Cockpit throttle levers: on")!=std::string::npos,"Throttle levers did not start on");
+            a.change(1,false);check(!a.settings.throttleLevers&&a.panelText().find("Cockpit throttle levers: off")!=std::string::npos,"Throttle lever toggle/label failed");
+            a.settings.throttleLevers=true;a.loadSettings();check(!a.settings.throttleLevers,"Throttle lever choice did not persist");
+            {
+                const std::string file=root+"/vr-settings.txt";std::ifstream in(file);std::string all((std::istreambuf_iterator<char>(in)),{});in.close();
+                const auto at=all.find(" throttle_levers_v1 0");check(at!=std::string::npos,"Throttle lever tag missing");
+                {std::ofstream legacy(file);legacy<<all.substr(0,at);}
+                const int textures=a.settings.hdTextures;a.loadSettings();
+                check(a.settings.throttleLevers&&a.settings.hdTextures==textures,"Build 227 settings lost the lever default or a preference");a.saveSettings();
+            }
+            a.selected=86;
             check(a.settings.raceAntialiasing&&a.panelText().find("Race antialiasing: on")!=std::string::npos,"Race antialiasing did not start on");
             a.change(1);check(!a.settings.raceAntialiasing&&a.panelText().find("Race antialiasing: off")!=std::string::npos,"Race antialiasing toggle/label failed");
             a.settings.raceAntialiasing=true;a.loadSettings();check(!a.settings.raceAntialiasing,"Race antialiasing did not persist");
@@ -439,6 +450,40 @@ struct CareerMenuTest {
             {std::ofstream legacy(path);legacy<<text.substr(0,text.find(" race_display_v1"));}
             const bool smooth=a.settings.raceAntialiasing;a.loadSettings();
             check(a.settings.raceDisplay==1&&a.settings.raceAntialiasing==smooth,"Earlier settings file changed the race display or lost a preference");
+            a.saveSettings();a.menuPage=1;a.selected=88;
+            check(std::count(a.mainMenuActions().begin(),a.mainMenuActions().end(),88)==1&&a.mainMenuActions().size()<=23,"HD textures switch missing from VR settings");
+            check(a.settings.hdTextures==8&&a.panelText().find("HD textures: add a pack in Game files")!=std::string::npos,"HD textures default/label failed");
+            a.change(1);check(a.settings.hdTextures==8,"HD textures changed without a pack");
+            {
+                // An 8x pack without pictures is enough to drive the switch.
+                const std::string file=root+"/hd-textures.pack";std::vector<uint8_t> bytes(32+24);
+                std::memcpy(bytes.data(),"RQHD",4);bytes[4]=1;bytes[8]=8;bytes[12]=1;bytes[16]=uint8_t(bytes.size());
+                {std::ofstream out(file,std::ios::binary);out.write((const char*)bytes.data(),std::streamsize(bytes.size()));}
+                const auto revision=a.gameRevision,confirmed=a.confirmedCareerAssets;const bool reload=a.reloadTrack,attempted=a.loadAttempted,title=a.titleSettings;
+                a.hdPack=HdTexturePack::open(file);a.hdPackId="stamp|"+file;a.gameRevision="import";a.applyHdTextures();a.gameRevision+=a.hdRevision;a.confirmedCareerAssets=a.gameRevision;
+                check(a.gameRevision=="import|hd8|stamp"&&a.importRevision()=="import","HD textures changed the imported game identity");
+                a.titleSettings=false;check(a.panelText().find("HD textures: on (8x)\n")!=std::string::npos,"HD textures did not show the pack size");
+                a.change(1);check(a.settings.hdTextures==0&&a.panelText().find("HD textures: off after this race\n")!=std::string::npos,"Paused HD textures switch failed");
+                check(a.gameRevision=="import|hd8|stamp"&&a.reloadTrack==reload,"HD textures switch disturbed the race");
+                a.applyHdTexturesAfterRace();
+                check(a.gameRevision=="import"&&a.confirmedCareerAssets=="import"&&a.reloadTrack&&a.panelText().find("HD textures: off\n")!=std::string::npos,"HD textures switch did not apply after the race");
+                a.change(-1,false);a.applyHdTexturesAfterRace();check(a.gameRevision=="import|hd8|stamp","HD textures did not switch back on");
+                a.hdPack.reset();a.hdPackId.clear();a.applyHdTextures();
+                a.gameRevision=revision;a.confirmedCareerAssets=confirmed;a.reloadTrack=reload;a.loadAttempted=attempted;
+                a.titleSettings=true;a.menuPage=4;a.showMissingTexturePack();
+                check(a.mainMenuActions()==std::vector<int>({90,89,91,30})&&a.selected==90,"Download offer is incomplete");
+                const auto offer=a.panelText();
+                check(offer.find("ADD HD TEXTURE PACK")==0&&offer.find("> Open the 8x pack's download page")!=std::string::npos&&offer.find("Back to game files")!=std::string::npos,"Download offer text failed");
+                a.backMenu();check(a.menuPage==4&&a.selected==89&&a.titleSettings,"Download offer did not return to Game files");
+                a.backMenu();check(a.menuPage==0&&a.selected==29&&a.titleSettings,"Game files did not return to options");
+                a.titleSettings=title;a.menuPage=1;a.selected=88;
+            }
+            a.settings.hdTextures=0;a.saveSettings();a.settings.hdTextures=8;a.loadSettings();check(a.settings.hdTextures==0,"HD textures did not persist");
+            {std::ifstream again(path);text.assign((std::istreambuf_iterator<char>(again)),{});const auto tag=text.find(" hd_textures_v1 0");check(tag!=std::string::npos,"HD textures tag missing");text.replace(tag,17," hd_textures_v1 4");}
+            {std::ofstream older(path);older<<text;}a.loadSettings();check(a.settings.hdTextures==8,"Build 219 4x choice did not become on");
+            {std::ifstream again(path);text.assign((std::istreambuf_iterator<char>(again)),{});}
+            {std::ofstream legacy(path);legacy<<text.substr(0,text.find(" hd_textures_v1"));}
+            a.loadSettings();check(a.settings.hdTextures==8&&a.settings.raceDisplay==1,"Earlier settings file lost the HD textures default");
             a.saveSettings();a.menuPage=page;
         }
         {const std::string path=root+"/vr-settings.txt";std::ifstream old(path);std::string text((std::istreambuf_iterator<char>(old)),{});const auto at=text.find(" rival_doppler_v1");check(at!=std::string::npos,"Doppler tag missing");old.close();std::ofstream legacy(path);legacy<<text.substr(0,at);}
@@ -473,8 +518,14 @@ struct CareerMenuTest {
             a.settings.steeringMode=0;a.loadSettings();check(a.settings.steeringMode==5,"Wheel steering was not saved");
             a.settings.leftHanded=true;check(a.settings.physicalSteering()==5,"Left-handed play renamed the wheel");
             a.settings.leftHanded=swapped;
+            a.change(1,false);
+            const auto levers=a.panelText();
+            check(a.settings.steeringMode==6&&levers.find("Steering: HOTAS throttles (experimental)")!=std::string::npos&&
+                  levers.find("Throttle slide: ")!=std::string::npos&&levers.find(" cm back for full turn")!=std::string::npos&&
+                  levers.find("Wheel ")==std::string::npos,"HOTAS throttles are missing from Controls");
+            a.settings.steeringMode=0;a.loadSettings();check(a.settings.steeringMode==6,"HOTAS throttles were not saved");
             a.change(1,false);check(a.settings.steeringMode==0,"Steering choices do not wrap forward");
-            a.change(-1,false);check(a.settings.steeringMode==5,"Steering choices do not wrap back");
+            a.change(-1,false);check(a.settings.steeringMode==6,"Steering choices do not wrap back");
             a.settings.steeringMode=previous;a.saveSettings();
         }
         a.leaveSettingsPage();

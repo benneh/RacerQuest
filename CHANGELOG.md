@@ -1,5 +1,21 @@
 # Release history
 
+## 1.2.0 · Android build 235 · 1 January 2027
+
+Adds a slide button that works like the original's. Hold the left grip, or the left trigger in HOTAS, to loosen the pod's grip while you steer normally. Roll left has moved from the left grip to holding the left stick click. Left-handed mode mirrors both.
+
+Matches the handling to the original game's code. Grip and cabin swing no longer depend on the headset's frame rate, so pods drift as they did at 30 FPS while the picture runs at 120. Also corrected: damage from scraping walls and rubbing pods, leaning and rolling, steering pull from damaged engines, engine fires, and how tightly the pod turns with its nose up or down. Reversing is added: when nearly stopped, release the throttle and pull the right stick back.
+
+The thumbstick and throttle trigger now follow the original's response. Half stick gives a gentler turn, and full stick is unchanged. Full thrust arrives at 85% trigger travel.
+
+Adds HOTAS throttles as an experimental steering option. Rest your arms for full power, slide one hand back to turn that way, and slide both back to brake. The cockpit's throttle levers move with your controls in every steering mode. Cockpit throttle levers in VR settings hides them.
+
+Adds support for the community SWE1R HD Redraw texture packs, which are downloaded separately. Choose Add HD texture pack in Game files, and switch them with HD textures in VR settings.
+
+Adds the original 3, 2, 1 countdown symbols and final lap message.
+
+Races hold 120 FPS more steadily with race antialiasing on and other racers in view.
+
 ## 1.1.0 · Android build 216 · 28 December 2026
 
 Adds the original race HUD, with lap, time, position, speed, engine and map displays in every view. It is now the default. Race display in VR settings switches between the original HUD, the cockpit dashboard and both.

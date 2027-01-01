@@ -46,4 +46,16 @@ struct RaceHudText {
 };
 struct RaceHudFrame {std::vector<RaceHudSprite> sprites;std::vector<RaceHudText> texts;};
 RaceHudFrame advanceRaceHud(RaceHudState &,const RaceHudInput &,const RaceHudLabels &);
+// The large FINAL LAP message inside 0x460950, for two seconds as the last lap starts.
+// Returns false when it is not due. advanceRaceHud includes the same message.
+bool originalFinalLapMessage(const RaceHudInput &,const RaceHudLabels &,OriginalRandom &,RaceHudText &);
+
+// The sprite branch of the countdown lights (0x462da0): the symbols for 3, 2 and 1.
+// Each starts at double size and shrinks away over its second. Its sound is
+// updateOriginalCountdownSound, which uses the same time windows.
+struct RaceCountdownSymbol {int number=0;float size=0;std::array<uint8_t,4> colour{};}; // Number 0 draws nothing.
+// Changes when the original would draw its next frame. It has no frame limiter: every frame
+// waits for the monitor (Flip at 0x489aeb, default refresh rate), so this is 60 a second.
+int originalCountdownFrame(float time);
+RaceCountdownSymbol originalCountdownSymbol(uint32_t clockFlags,float time,bool paused,OriginalRandom &);
 } // namespace rq

@@ -50,12 +50,8 @@ void Writer::timer() {
         time(160,23,in.lastLap,c,"~f3~c~s");
         text(160,40,c,labels.lapTime);
         if(in.lastLap<=in.bestLap&&(whole(left*16)&1))text(160,48,{200,255,0,c[3]},labels.newRecord);
-        const double final=(left-.5)*2;
-        if(in.completed+1==in.laps&&final>0) {
-            const auto alpha=byte(std::min(255,whole(final*255)*4));Colour lamp{0,0,0,alpha};
-            for(unsigned i=0;i<3;++i)lamp[i]=byte(whole(in.paused?191.25:random()*255));
-            text(160,70,lamp,labels.finalLap);
-        }
+        RaceHudText message;
+        if(originalFinalLapMessage(in,labels,state.random,message))out.texts.push_back(std::move(message));
     } else {
         time(160,23,in.totalTime,white,"~f3~c~s");
         text(160,40,white,labels.time);
@@ -200,11 +196,29 @@ void Writer::engines() {
     }
 }
 } // namespace
+bool originalFinalLapMessage(const RaceHudInput &in,const RaceHudLabels &labels,OriginalRandom &random,RaceHudText &out) {
+    const double left=1-double(in.currentLap)*.25,final=(left-.5)*2;
+    if(in.completed<=0||in.completed+1!=in.laps||left>=1||final<=0)return false;
+    Colour lamp{0,0,0,byte(std::min(255,whole(final*255)*4))};
+    for(unsigned i=0;i<3;++i)lamp[i]=byte(whole(in.paused?191.25:double(random.next())*unit*255));
+    out={160,70,false,0,lamp,labels.finalLap};return true;
+}
 RaceHudFrame advanceRaceHud(RaceHudState &state,const RaceHudInput &in,const RaceHudLabels &labels) {
     // While the blink is held, replay the same random sequence so colours stay still.
     if(in.blink)state.held=state.random;else state.random=state.held;
     Writer w{state,in,labels,{}};
     w.timer();w.dial();w.engines();
     return std::move(w.out);
+}
+// The offset keeps 120 Hz steps away from the rounding edge, so each colour lasts two of them.
+int originalCountdownFrame(float time) {return int(std::floor(double(time)*60+.25));}
+RaceCountdownSymbol originalCountdownSymbol(uint32_t clockFlags,float time,bool paused,OriginalRandom &random) {
+    RaceCountdownSymbol out;if(clockFlags&15)return out;
+    for(int n=3;n>0;--n)if(time>n-1&&time<n)out.number=n;
+    if(!out.number)return out;
+    const float left=float(double(time)-(out.number-1));
+    for(unsigned i=0;i<3;++i)out.colour[i]=byte(whole(paused?191.25:double(random.next())*unit*255));
+    out.colour[3]=byte(whole(double(left)*254));out.size=left+left;
+    return out;
 }
 } // namespace rq

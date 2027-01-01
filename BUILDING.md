@@ -1,4 +1,4 @@
-# Building RacerQuest 1.1.0
+# Building RacerQuest 1.2.0
 
 Use 64-bit Windows and Python 3.11 or newer. Extract the source ZIP or clone the repository to a short writable path. Open PowerShell there. The pinned OpenXR SDK is included. No game files, Meta SDK or network downloads are needed during compilation.
 
@@ -12,7 +12,7 @@ Set RACER_ANDROID_TOOLS to the parent of SDK, NDK and OpenJDK if your location d
 $env:RACER_ANDROID_TOOLS = 'C:\Program Files\Unity\Hub\Editor\6000.5.3f1\Editor\Data\PlaybackEngines\AndroidPlayer'
 python tools/build.py --release
 python tools/verify_package.py --release
-python tools/package_source.py --package-report build/quest-v110-package.json
+python tools/package_source.py --package-report build/quest-v120-package.json
 ~~~
 
 The sideload package is dist/RacerQuest-release.apk. Release builds disable debugging and recording. Omit --release from the first two commands for a recorder-enabled development build. Use a fresh build directory when switching configurations. Verification preserves immutable snapshots in dist and rejects different bytes under the same snapshot name. Make changes in a fresh checkout or increase the version for a new release.

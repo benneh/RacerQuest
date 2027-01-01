@@ -16,6 +16,7 @@ PodPoseInput withLayout(PodPoseInput input, const PodPoseInput &layout) {
 } // namespace
 void PlayerPodMotion::reset(const PodPoseInput &sample) {
     state = {};
+    state.referenceRate = originalFrameRate;
     state.history.fill(sample.body);
     state.wobble.phase = initialPhases;
     state.wobble.amplitude = state.cockpitBob = 1;

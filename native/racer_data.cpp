@@ -106,7 +106,15 @@ static Texture texture(const Bytes &block, int id, int format, int w, int h) {
             t.rgba[d + 2] = b;
             t.rgba[d + 3] = a;
         }
+    t.hd = findHdTexture(id, w, h);
     return t;
+}
+// Combiners that read intensity as alpha need it in the fourth channel too.
+static void intensityToAlpha(Texture &texture) {
+    for (size_t p = 0; p < texture.rgba.size(); p += 4)
+        texture.rgba[p + 3] = texture.rgba[p];
+    if (texture.hd)
+        texture.hd->alphaFromIntensity = true;
 }
 static Track parseScene(const Bytes &b, const Bytes &tb, unsigned rootEntry, bool highestLOD,
                         uint32_t selector = 0, unsigned selectedChild = 0, uint32_t ignoreTransform = 0,
@@ -752,9 +760,7 @@ static PodModel::Plume parseEnginePlume(const Bytes &model, const Bytes &texture
         throw std::runtime_error("Unsupported plume intensity texture");
     // N64 I4 intensity supplies alpha too. The generic opaque scene path only
     // needs RGB; this inverse-alpha combiner needs the original fourth channel.
-    auto &rgba = plume.geometry.textures.at(mesh.texture).rgba;
-    for (size_t p = 0; p < rgba.size(); p += 4)
-        rgba[p + 3] = rgba[p];
+    intensityToAlpha(plume.geometry.textures.at(mesh.texture));
     for (unsigned axis = 0; axis < 2; ++axis) {
         mesh.effect.resolution[axis] = model.i16(tex + 4 + axis * 2);
         mesh.effect.offset[axis] = mesh.effect.initialOffset[axis] = model.i16(mat + 4 + axis * 2);
@@ -827,10 +833,8 @@ PodModel parsePodModel(const Bytes &model, const Bytes &textures, bool firstPers
                !descriptor||model.u16(descriptor+12)!=1024||mesh.texture<0)
                 throw std::runtime_error("Unsupported original pod shadow material");
             // Owned I4 loader expands intensity into alpha as well as RGB.
-            if(converted.insert(mesh.texture).second) {
-                auto &rgba=part.textures.at(mesh.texture).rgba;
-                for(size_t p=0;p<rgba.size();p+=4)rgba[p+3]=rgba[p];
-            }
+            if(converted.insert(mesh.texture).second)
+                intensityToAlpha(part.textures.at(mesh.texture));
         }
     }
     for (unsigned side = 0; side < 2; ++side)
@@ -1134,9 +1138,7 @@ Track parseFrontendScene(const Bytes &b, const Bytes &textures,bool loadAnimatio
         const auto material = b.u32(mesh.sourceMesh), descriptor = b.u32(material + 8);
         if (descriptor && mesh.texture >= 0 && b.u16(descriptor + 12) == 1024 &&
             converted.insert(mesh.texture).second) {
-            auto &rgba = result.textures.at(mesh.texture).rgba;
-            for (size_t p = 0; p < rgba.size(); p += 4)
-                rgba[p + 3] = rgba[p];
+            intensityToAlpha(result.textures.at(mesh.texture));
         }
     }
     // LoadModelIntoScene only registers channels when its fourth argument is set.
@@ -1359,9 +1361,7 @@ EnergyBinderAsset parseScrapeAsset(const Bytes &b, const Bytes &textures) {
         if (converted.insert(texture).second) {
             // I4 intensity supplies alpha as well as RGB. The initial static
             // palette texture has a different format and must stay unchanged.
-            auto &rgba = asset.geometry.textures.at(texture).rgba;
-            for (size_t p = 0; p < rgba.size(); p += 4)
-                rgba[p + 3] = rgba[p];
+            intensityToAlpha(asset.geometry.textures.at(texture));
         }
     }
     asset.geometry.meshes[0].lit = false;

@@ -80,6 +80,44 @@ public final class MainActivity extends NativeActivity {
     public String getImportStatus(){return imports().status();}
     public String getGameRevision(){return imports().revision();}
     public String getGamePath(){return imports().gamePath();}
+    public String getTexturePack(){return imports().texturePack();}
+    public String takeTexturePackMissing(){return imports().takeTexturePackMissing()?"1":"";}
+    /** Uses the most detailed pack in Downloads. Without one, the menu offers the download page. */
+    public void addTexturePack() { runOnUiThread(() -> {
+        if (!imports().available()) return;
+        if (!canFindDownloads()) {
+            imports().texturePackMissing("RacerQuest cannot look in Downloads. Choose the ZIP yourself.");
+            return;
+        }
+        imports().addTexturePack(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            MainActivity::decodeTexture);
+    }); }
+    public void openTexturePackPage() { runOnUiThread(() -> {
+        try { startActivity(GameFileIntents.texturePackPage()); }
+        catch (Exception e) { imports().message("Could not open the browser. Search moddb.com for SWE1R HD Redraw."); }
+    }); }
+    public void chooseTexturePack() { runOnUiThread(() -> {
+        if (!imports().available()) return;
+        try { startActivityForResult(GameFileIntents.chooseZip(), 102); }
+        catch (Exception e) { imports().message("Could not open file picker: " + e.getMessage()); }
+    }); }
+    private static HdTexturePack.Picture decodeTexture(byte[] file) {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        options.inPremultiplied = false; // Transparent texels keep their colour, as in the original.
+        options.inScaled = false;
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(file, 0, file.length, options);
+        if (options.outWidth <= 0 || options.outHeight <= 0 || options.outWidth > 2048 || options.outHeight > 2048) return null;
+        options.inJustDecodeBounds = false;
+        Bitmap bitmap = BitmapFactory.decodeByteArray(file, 0, file.length, options);
+        if (bitmap == null) return null;
+        int width = bitmap.getWidth(), height = bitmap.getHeight();
+        int[] argb = new int[width * height];
+        bitmap.getPixels(argb, 0, width, 0, 0, width, height);
+        bitmap.recycle();
+        return new HdTexturePack.Picture(width, height, argb);
+    }
     public void findZip() { runOnUiThread(() -> {
         if (imports().busy()) return;
         if (canFindDownloads()) { scanDownloads(); return; }
@@ -101,7 +139,12 @@ public final class MainActivity extends NativeActivity {
         Intent intent=GameFileIntents.chooseZip();
         try{startActivityForResult(intent,100);}catch(Exception e){imports().message("Could not open file picker: "+e.getMessage());Log.e("RacerQuest",imports().status(),e);}
     });}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==100&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri uri=data.getData();importZip(uri);}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);
+        if(request==102&&result==RESULT_OK&&data!=null&&data.getData()!=null){
+            final Uri pack=data.getData();final android.content.ContentResolver resolver=getApplicationContext().getContentResolver();
+            imports().addTexturePack(()->resolver.openInputStream(pack),MainActivity::decodeTexture);
+        }
+        if(request==100&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri uri=data.getData();importZip(uri);}}
     private void importZip(Uri uri) {
         final android.content.ContentResolver resolver = getApplicationContext().getContentResolver();
         imports().importSelected(() -> resolver.openInputStream(uri));

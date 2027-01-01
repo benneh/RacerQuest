@@ -9,10 +9,18 @@ namespace rq {
 using ControllerLabels = std::array<std::string_view, unsigned(ControllerButton::Count)>;
 
 inline ControllerLabels raceControllerLabels(unsigned hand, int mode, bool sebulba) {
+    // HOTAS drives with the hands, so the triggers charge and slide. A grip marks
+    // where that hand rests.
+    if (mode == 6) {
+        if (hand)
+            return {sebulba ? "SLIDE/PITCH\nCLICK FLAME" : "SLIDE/PITCH\nCLICK TAUNT",
+                    "BOOST", "VIEW", "CHARGE", "SET REST", "RECENTER"};
+        return {"CLICK\nROLL LEFT", "REPAIR", "ROLL RIGHT", "SLIDE", "SET REST", "PAUSE"};
+    }
     if (hand)
         return {sebulba ? "SLIDE/PITCH\nCLICK FLAME" : "SLIDE/PITCH\nCLICK TAUNT",
                 "BOOST", "VIEW", "THROTTLE", "CHARGE", "RECENTER"};
-    return {mode == 0 ? "STEER" : "", "REPAIR", "ROLL RIGHT", "BRAKE", "ROLL LEFT", "PAUSE"};
+    return {mode == 0 ? "STEER\nCLICK ROLL" : "CLICK\nROLL LEFT", "REPAIR", "ROLL RIGHT", "BRAKE", "SLIDE", "PAUSE"};
 }
 
 namespace controller_visual_detail {
@@ -162,7 +170,7 @@ enum class SteeringGuideShape { None, Stick, Roll, Pitch };
 
 inline SteeringGuideShape steeringGuideShape(unsigned hand, int mode) {
     if (mode==4) return SteeringGuideShape::Pitch;
-    if (mode==5) return SteeringGuideShape::None; // Hands move; the controllers need not turn.
+    if (mode==5 || mode==6) return SteeringGuideShape::None; // Hands move; the controllers need not turn.
     if (mode==0) return hand==0 ? SteeringGuideShape::Stick : SteeringGuideShape::None;
     return (mode & (1<<hand)) ? SteeringGuideShape::Roll : SteeringGuideShape::None;
 }

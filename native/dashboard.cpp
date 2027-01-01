@@ -96,12 +96,12 @@ Texture renderDashboard(const DashboardState &s) {
     float charge = s.boostStage == 2 || s.boosting ? 1 : s.boostStage == 1 ? fraction(s.charge) : 0;
     c.bar(36, 341, 432, 24, charge, s.boosting ? amber : s.boostStage == 2 ? green : cyan);
     c.text(s.gridIntroduction  ? "A: SKIP INTRO"
-           : s.countdown      ? "RT + A NEAR GO"
+           : s.countdown      ? (s.throttles ? "A NEAR GO" : "RT + A NEAR GO")
            : s.recovering      ? "RECOVERING"
            : s.boosting        ? "ACTIVE"
            : s.boostStage == 2 ? "READY - A"
            : s.boostStage == 1 ? "CHARGING"
-           : s.canCharge       ? "R GRIP: CHARGE"
+           : s.canCharge       ? (s.throttles ? "RT: CHARGE" : "R GRIP: CHARGE")
                                : "BUILD SPEED",
            36, 384, 3, s.boostStage == 2 ? green : white);
     float heat = fraction(s.heat);
@@ -138,6 +138,7 @@ Texture renderDashboard(const DashboardState &s) {
         c.text(s.recovering        ? "WAIT"
                : s.boosting        ? "BOOST ON"
                : s.boostStage == 2 ? "PRESS A"
+                                   : s.throttles      ? "RT"
                                    : "R GRIP",
                36, 459, 5,
                s.boostStage == 2 ? green

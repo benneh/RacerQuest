@@ -3,6 +3,7 @@
 #include "math.hpp"
 #include "sound_events.hpp"
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -75,6 +76,15 @@ struct EngineDamageState {
     float repairTimer = 0, warningTimer = 0, totalDamage = 0;
     float hitFlashTimer = 0, vehicleBumpTimer = 0;
 };
+// The original does part of its handling once per drawn frame: grip, cabin sway,
+// leaning, wall scraping. Those parts change as the frame rate rises, and players
+// found sliding stops working above about 30.
+constexpr float originalFrameRate = 30;
+// The share of a value that survives one step, when the original keeps `keep` of
+// it each drawn frame. A zero rate blends once per call, exactly as the executable does.
+inline float keepOriginalFrame(float keep, double dt, float rate) {
+    return rate <= 0 ? keep : keep > 0 ? float(std::pow(double(keep), dt * rate)) : 0.f;
+}
 struct RepairEvent {
     bool repairing = false;
     int explodeSide = -1;
@@ -86,7 +96,7 @@ void applyOriginalEngineFireDamage(SpeedState &speed, HeatState &heat, EngineDam
 RepairEvent repairOriginalEngines(SpeedState &speed, HeatState &heat, EngineDamageState &state,
                                   const PodStats &stats, double dt, OriginalRandom &random,
                                   const OriginalSpeechDispatch &speech = {},
-                                  bool *repairSpeechActive = nullptr);
+                                  bool *repairSpeechActive = nullptr, float referenceRate = 0);
 BoostChargeEvent updateOriginalBoostCharge(uint32_t &flags0, BoostChargeState &state, BoostInputs input,
                                            double dt, OriginalRandom &random);
 HeatEvent updateOriginalHeat(SpeedState &speed, HeatState &state, const PodStats &stats, double dt,
@@ -95,6 +105,9 @@ struct TractionState {
     uint32_t flags1 = 0;
     Vec3 velocity;
     float surfaceGripFactor = 1, slide = 1, paceMultiplier = 1;
+    // Frame rate whose grip to reproduce at any step length. Zero blends once
+    // per call, exactly as the original executable does.
+    float referenceRate = 0;
 };
 struct MotionState {
     SpeedState speed;
@@ -106,6 +119,10 @@ struct MotionState {
 };
 struct WallState {
     float turnModifier = 0, hitCooldown = 0;
+    // The original answers a wall once per drawn frame. At a reference rate, later
+    // steps inside the same frame still slide along the wall but add no push or damage.
+    float referenceRate = 0;
+    double sinceHit = 1;
 };
 struct WallHitEvent {
     uint32_t type = 0; // original Hitt subtype; zero means no event
@@ -139,6 +156,7 @@ struct OrientationState {
     Vec3 right{1, 0, 0}, forward{0, 1, 0}, up{0, 0, 1}, worldDown{0, 0, -1};
     uint32_t flags0 = 0, flags1 = 0;
     float pitch = 0, turnRate = 0, tiltTarget = 0, tiltAngle = 0, manualTilt = 0;
+    float referenceRate = 0; // See keepOriginalFrame.
     int lodDistance = 0, renormalizeCounter = 0;
 };
 Vec3 computeOriginalTilt(Vec3 forward, Vec3 right, Vec3 reference);
