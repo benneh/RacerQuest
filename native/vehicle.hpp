@@ -16,6 +16,7 @@
 #include "scrape_lighting.hpp"
 #include "race_taunt.hpp"
 #include "flame_runtime.hpp"
+#include "force_feedback.hpp"
 #include "player_pod_motion.hpp"
 #include "special_motion.hpp"
 #include "surface.hpp"
@@ -47,6 +48,7 @@ struct AiDrivingInput {
 // Integrated local/AI vehicle with original motion helpers and timed lap rules.
 // Special surfaces and presentation remain
 // incomplete; this is not yet a faithful complete race port.
+struct RemotePod;
 class PracticeVehicle {
     friend class RaceField;
     friend struct FlameIntegrationTest;
@@ -81,6 +83,14 @@ class PracticeVehicle {
     float flameTimer=60;
     std::shared_ptr<FlameRuntime> flames;
     std::optional<PlayerPodMotion> flameMotion;
+    // What another player's controls must be doing, read from how their pod moves.
+    struct RemoteControls {
+        double clock = 0, markAt = -1;
+        Vec3 forward;
+        float speed = 0, turnSeen = 0, throttleSeen = 0;
+        bool brake = false, boost = false;
+    } remoteControls;
+    void estimateRemoteControls(const RemotePod &pod, double dt);
     FlameRuntime &ensureFlames();
     void emitFlame(const FlameAttackSpawn &);
     void advanceFlamePose(double dt);
@@ -92,7 +102,7 @@ class PracticeVehicle {
     RouteCursor raceRoute;
     LapGate lapGate;
     StationaryAiRecovery stationaryAiRecovery;
-    bool timed = false;
+    bool timed = false, clockHeld = false;
     TimedRace timedRace;
     bool computerControlled = false;
     AutopilotState autopilot;
@@ -111,6 +121,11 @@ class PracticeVehicle {
     FireballHandler fireballHandler;
     TrackFireHandler trackFireHandler;
     bool repairSpeechActive = false;
+    // What the player's controllers should feel of the last step.
+    ForceFeedbackEvents pendingForces;
+    uint32_t surfaceReaction = 0;
+    float enginePull = 0;
+    bool repairingEngines = false, enginesBurning = false, slideHeld = false;
     OriginalSoundRequest deferredSpeech{-1};
     OriginalSpeechDispatch speechDispatch();
     OriginalFireballDispatch fireballDispatch();
@@ -125,6 +140,11 @@ class PracticeVehicle {
     float bumpSpeed = 0;
     void prepareControls(DrivingInput input, double dt, const AiDrivingInput *ai);
     void hitDamage(WallHitEvent event);
+    // LAN races: place a pod that another machine simulates, and drive it on if its player leaves.
+    void followRemote(const TrackQueries &world, const std::optional<RemotePod> &pod, int laps,
+                      const std::vector<Vec3> &cameras, double dt, bool started);
+    void driveByComputer();
+    void holdClock(bool held) { clockHeld = held; }
 
   public:
     void setPilot(unsigned pilot){if(pilotIndex!=pilot)flameMotion.reset();pilotIndex=pilot;}
@@ -196,6 +216,12 @@ class PracticeVehicle {
         visualEnginePositions = positions;
         visualEnginesReady = true;
     }
+    ForceFeedbackEvents takeForceEvents() {
+        auto result = pendingForces;
+        pendingForces = {};
+        return result;
+    }
+    ForceFeedbackPod forcePod() const;
     ExplosionSmokeEvents takeExplosionSmokeEvents() {
         auto result = pendingExplosionSmoke;
         pendingExplosionSmoke = {};

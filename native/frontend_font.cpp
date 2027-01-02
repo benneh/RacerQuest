@@ -899,6 +899,41 @@ FrontendUtilityPanel renderFrontendPausePanel(const FrontendFonts &fonts,const s
     if(!help.empty()&&actions.size()<=10)line(help.front().text,224,2,{183,245,255});
     return panel;
 }
+FrontendUtilityPanel renderFrontendLanPanel(const FrontendFonts &fonts,const std::string &text) {
+    std::string title;std::vector<std::string> information,chat;std::vector<std::pair<std::string,bool>> actions;
+    std::istringstream input(text);
+    for(std::string line;std::getline(input,line);) {
+        const auto mark=line.substr(0,2);
+        if(mark==". ")information.push_back(line.substr(2));
+        else if(mark=="~ ")chat.push_back(line.substr(2));
+        else if(mark=="> "||mark=="  ")actions.push_back({line.substr(2),mark=="> "});
+        else if(title.empty())title=line;
+    }
+    if(actions.empty()||actions.size()>10||information.size()>20||chat.size()>3)throw std::runtime_error("Invalid LAN menu layout");
+    FrontendUtilityPanel panel;auto &image=panel.texture;image.width=1280;image.height=960;
+    image.rgba.assign(size_t(image.width)*image.height*4,0);image.clampS=image.clampT=true;
+    const auto &font=fonts[4];int ascent=0;for(const auto &glyph:font.glyphs)ascent=std::max(ascent,glyph.offsetY);
+    auto line=[&](const std::string &value,float y,float preferred,float left,float right,std::array<uint8_t,3> colour) {
+        const int width=std::max(1,font.width(value));const float scale=std::min(preferred,(right-left)/width);
+        const float x=(left+right-width*scale)*.5f,top=y-ascent*scale;
+        draw(image,font,value,x+scale,top+scale,scale,{0,0,0});draw(image,font,value,x,top,scale,colour);
+    };
+    line(title,72,4,80,1200,{255,204,87});
+    // More than ten players share the same space in two columns.
+    const bool columns=information.size()>10;const unsigned rows=columns?unsigned(information.size()+1)/2:unsigned(information.size());
+    for(unsigned i=0;i<information.size();++i) {
+        const float left=columns&&i>=rows?650.f:80.f,right=columns&&i<rows?630.f:1200.f;
+        line(information[i],124+float(columns?i%rows:i)*30,columns?2.8f:3.2f,left,right,{183,245,255});
+    }
+    const float first=std::max(150.f+float(rows)*30,300.f),step=std::min(52.f,(850-float(chat.size())*32-first)/float(actions.size()));
+    for(unsigned i=0;i<actions.size();++i) {
+        const float y=first+float(i)*step;
+        line(actions[i].first,y,std::min(4.f,step/13),80,1200,actions[i].second?std::array<uint8_t,3>{255,204,87}:std::array<uint8_t,3>{225,232,242});
+        panel.hitRects.push_back({256,int(y-step*.45f),1024,int(y+step*.5f)});
+    }
+    for(unsigned i=0;i<chat.size();++i)line(chat[i],920-float(chat.size()-1-i)*34,3.f,80,1200,{225,232,242});
+    return panel;
+}
 FrontendStatComparison frontendUpgradeComparison(const PodStats &base,const CareerProfile &profile,int category,unsigned level,unsigned health) {
     if(category< -1||category>6||level>5||health>255)throw std::runtime_error("Invalid upgrade preview");
     FrontendStatComparison result;result.base=frontendStatBars(base);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "vehicle.hpp"
+#include "race_field.hpp"
 #include "player_control.hpp"
 #include "track_impact.hpp"
 #include "event_audio.hpp"
@@ -49,7 +50,10 @@ PodPoseInput PracticeVehicle::animationInput() const {
     input.motion.wallVelocity = motion.collisionVelocity;
     input.motion.podVelocity = motion.opponentVelocity;
     input.gravity = gravity.worldDown;
-    input.groundHeight = visualGroundReady ? hoverPads.transforms[0].m[14] : groundContact.groundZ;
+    // The original hides the shadow pads beyond 100 units, where it also stops drawing the
+    // detailed pod. Full rival detail draws it further away, so use the real ground there.
+    const float pad = hoverPads.transforms[0].m[14];
+    input.groundHeight = visualGroundReady && pad != -100000 ? pad : groundContact.groundZ;
     input.lodDistance = motion.lodDistance;
     return input;
 }
@@ -80,6 +84,7 @@ bool PracticeVehicle::reset(const TrackQueries &world, Vec3 start, Vec3 directio
                             bool computer, int aiOrdinal, bool gridStart, Vec3 gridUp, float savedBestLap,int raceLaps) {
     if(raceLaps<1||raceLaps>5)throw std::invalid_argument("Invalid race lap count");
     resetFlames();if(flameMotion)flameMotion->initialized=false;
+    remoteControls = {};
     framePhase = 0;
     pendingSounds = {};
     pendingExplosionSmoke = {};
@@ -88,6 +93,10 @@ bool PracticeVehicle::reset(const TrackQueries &world, Vec3 start, Vec3 directio
     visualEnginesReady = false;
     deferredSpeech = {-1};
     repairSpeechActive = false;
+    pendingForces = {};
+    surfaceReaction = 0;
+    enginePull = 0;
+    repairingEngines = enginesBurning = slideHeld = false;
     hoverPads = {};
     previousHoverPads={};previousVisualGroundReady=false;
     spawnShadowPads={};spawnShadowReady=false;
@@ -109,6 +118,7 @@ bool PracticeVehicle::reset(const TrackQueries &world, Vec3 start, Vec3 directio
         initializeOriginalAi(autopilot, aiPacing, aiOrdinal);
     motion.speed.flags0 = computer ? 0x92 : 0x22;
     timed = startTimedRace;
+    clockHeld = false;
     timedRace = {};
     timedRace.lapCount = raceLaps;
     // Jdge Begin (0x463a50) loads +0x1d0 from the saved course's best lap.
@@ -234,6 +244,7 @@ bool PracticeVehicle::beginRecovery(const TrackQueries &world) {
     gravity.flags0 = orientation.flags0 = motion.speed.flags0;
     recoveryInvincibility = 10;
     deathClock = {0, 1, true};
+    pendingForces.destroyed = true;
     needsReset = crashed = engineFailed = false;
     lapProgress = routeLapProgress(trackRoute->route, raceRoute, trackRoute->progress);
     ++recoveryEvents;
@@ -399,12 +410,21 @@ void PracticeVehicle::prepareControls(DrivingInput input, double dt, const AiDri
         if (damagedSide)
             s.flags0 &= ~0x800000u;
         const float damagePull = originalDamageSteering(s.flags0, s.flags1, engineDamage, damagedSide);
+        enginePull = damagePull / .6f; // Before its share of the steering is taken.
+        slideHeld = input.slide;
+        // ApplyEngineDamage 0x46aa30 marks the moment the first part catches fire.
+        bool burning = false;
+        for (auto status : heat.engineStatus)
+            burning |= (status & 8) != 0;
+        pendingForces.blowOut |= burning && !enginesBurning;
+        enginesBurning = burning;
         repairHoldTime = input.repair ? float(repairHoldTime + dt) : 0;
         s.flags0 = repairHoldTime > .5f ? s.flags0 | 0x400 : s.flags0 & ~0x400u;
         applyOriginalEngineFireDamage(s, heat, engineDamage, stats, dt, random);
         auto repair = repairOriginalEngines(s, heat, engineDamage, stats, dt, random, speechDispatch(),
                                             &repairSpeechActive, originalFrameRate);
         flushSpeech();
+        repairingEngines = repair.repairing;
         if (repair.explodeSide >= 0) {
             if (captureExplosionSound(startOriginalExplosion(s, explosionTimer, unsigned(repair.explodeSide),
                                                              random, speechDispatch(), fireballDispatch())))
@@ -640,6 +660,7 @@ void PracticeVehicle::finishStep(const TrackQueries &queries, OriginalRandom *ra
     SurfaceBehavior behavior{ground.surface.behaviorFlags, ground.surface.surfaceFlags,
                              ground.surface.clearCollisionFlags, ground.surface.setCollisionFlags,
                              ground.surface.meshId};
+    surfaceReaction = ground.surface.hit ? behavior.reaction : 0;
     updateOriginalSurface(motion, surfaceState, ground.surface.hit ? &behavior : nullptr, position, previous,
                           speed, dt, {true, false, world.globalTriggerToken()}, [&](uint32_t mesh) {
                               world.trigger(mesh, position, previous, speed, (s.flags0 & 0x20) != 0,
@@ -673,14 +694,116 @@ void PracticeVehicle::finishStep(const TrackQueries &queries, OriginalRandom *ra
     advanceOriginalDeathClock(deathClock, s, recoveryInvincibility, dt);
     if (!wallMode && (s.flags0 & 0x4000000) && contactDistance < 12)
         s.flags0 &= ~0x4000000u;
-    if (timed)
+    if (timed && !clockHeld)
         timedRace.afterStep(s.flags0, s.flags1, lapCrossed, lapCrossingTime, dt);
     proposedPosition = position;
     framePhase = 0;
     if (raceRandom)
         *raceRandom = random;
 }
+// The messages carry no controls, and the original left those parts of a remote pod still.
+// "Animate rival vehicles" shows them, so work them out: the turn rate and bank from the
+// reported direction, the rest by comparing its speed with coasting and braking.
+void PracticeVehicle::estimateRemoteControls(const RemotePod &pod, double dt) {
+    auto &r = remoteControls;
+    auto &s = motion.speed;
+    r.clock += dt;
+    const double at = r.clock - pod.age, span = at - r.markAt;
+    if (r.markAt < 0 || span > .5 || span < 0) {
+        r.markAt = at; r.forward = pod.forward; r.speed = pod.speed;
+        r.turnSeen = r.throttleSeen = 0; r.brake = r.boost = false;
+    } else if (span >= .05) {
+        const float side = r.forward.x * pod.forward.y - r.forward.y * pod.forward.x;
+        const float along = r.forward.x * pod.forward.x + r.forward.y * pod.forward.y;
+        r.turnSeen = std::clamp(float(std::atan2(side, along) * 57.29577951308232 / span),
+                                -stats.maxTurnRate, stats.maxTurnRate);
+        const float top = stats.maxSpeed * .98f, before = std::clamp(r.speed, 0.f, top);
+        auto after = [&](uint32_t flags) {
+            SpeedState idle;
+            idle.flags0 = flags;
+            idle.accelThrust = stats.acceleration * before / (stats.maxSpeed - before);
+            return updateOriginalSpeed(idle, stats, span);
+        };
+        const float coast = after(0), braked = after(0x200), now = std::min(pod.speed, r.speed > top ? pod.speed - r.speed + top : pod.speed);
+        r.boost = pod.speed > stats.maxSpeed * 1.03f && pod.speed > r.speed * .99f;
+        r.brake = before > 20 && now < (coast + braked) * .5f;
+        // A moving pod that holds its speed is under power; one that coasts is not.
+        r.throttleSeen = before > 20 ? std::clamp((now - coast) / std::max(before - coast, .5f), 0.f, 1.f)
+                                     : now > r.speed + 1 ? 1.f : 0.f;
+        r.markAt = at; r.forward = pod.forward; r.speed = pod.speed;
+    }
+    const float ease = float(1 - std::exp(-dt * 18));
+    turnRate += (r.turnSeen - turnRate) * ease;
+    preparedTurn = turnRate;
+    s.throttle += (r.throttleSeen - s.throttle) * ease;
+    s.flags0 = (s.flags0 & ~0x800200u) | (r.brake ? 0x200u : 0) | (r.boost ? 0x800000u : 0);
+    orientation.turnRate = turnRate;
+    orientation.tiltAngle = computeOriginalTilt(forward, orientation.right, gravity.worldDown).z;
+}
+// swrObjTest_F3 and swrRace lap progress for a remote racer: the sent flags replace
+// their own bits, and the pod flies on from its last reported place at its last speed.
+void PracticeVehicle::followRemote(const TrackQueries &queries, const std::optional<RemotePod> &pod, int laps,
+                                   const std::vector<Vec3> &cameras, double dt, bool started) {
+    previousHoverPads = hoverPads;
+    previousVisualGroundReady = visualGroundReady;
+    motion.lodDistance = orientation.lodDistance = originalSimulationDistance(position, cameras);
+    framePhase = 0;
+    framePrevious = position;
+    auto &s = motion.speed;
+    // Only 0x40 marks a remote racer (0x475ad0), and Go reaches every pod, remote or not.
+    // Without it the cabin is fixed to the body in place of hanging from its spring.
+    s.flags0 = (s.flags0 & 0xfff787cf) | 0x40;
+    if (started)
+        applyOriginalRaceGo(s.flags0);
+    if (!pod)
+        return; // still on the grid
+    s.flags0 |= pod->flags0;
+    s.flags1 = pod->flags1 | (s.flags1 & 0xf17bffff) | 0x10000000;
+    speed = pod->speed;
+    forward = orientation.forward = pod->forward;
+    up = orientation.up = pod->up;
+    orientation.right = normalize(cross(forward, up));
+    estimateRemoteControls(*pod, dt);
+    const Vec3 before = position;
+    position = proposedPosition = pod->position + forward * float(speed * pod->age);
+    auto world = queries.forVehicle(surfaceState.collisionToggles, speed);
+    const auto ground = world.ground(position, {0, 0, -1}, groundContact.normal, false,
+                                     trackRoute ? trackRoute->meshAt(raceRoute) : 0, false);
+    if (ground.hit) {
+        groundContact.normal = ground.normal;
+        groundContact.groundZ = ground.groundZ;
+        groundContact.terrain = ground.surface.meshId;
+        s.groundDistance = ground.distance;
+        updateOriginalHoverPads(hoverPads, visualOffsets, orientation.right, forward, up, position,
+                                ground.normal, ground.distance, motion.lodDistance);
+        visualGroundReady = true;
+    }
+    updateRoute(before, ground.surface, dt); // keeps the place on the course for a takeover
+    lapCrossed = false;
+    lapProgress = lapGate.current = pod->lapProgress;
+    lapGate.maximum = pod->lapProgressMax;
+    auto &score = timedRace.score;
+    score.flags |= 1;
+    score.completedLaps = std::clamp(pod->completedLaps, 0, laps);
+    if (score.completedLaps < laps)
+        score.lapTimes[size_t(score.completedLaps)] = pod->lapTime;
+    score.totalTime = pod->totalTime;
+    if (pod->finished || score.completedLaps == laps)
+        score.flags |= 2;
+}
+void PracticeVehicle::driveByComputer() {
+    computerControlled = true;
+    // swrMultiplayer_MarkPodLocal: the owner changes, its handling does not.
+    initializeOriginalAi(autopilot, aiPacing, -1);
+    motion.speed.flags0 = (motion.speed.flags0 & ~0x6du) | 0x82;
+    timedRace.score.flags |= 1;
+    if (!timedRace.clock.running() && !timedRace.finished())
+        timedRace.clock.flags = (timedRace.clock.flags & ~15u) | 1;
+    framePrevious = proposedPosition = position;
+}
 void PracticeVehicle::hitDamage(WallHitEvent event) {
+    if (motion.lodDistance < 500 && pendingForces.hitCount < pendingForces.hits.size())
+        pendingForces.hits[pendingForces.hitCount++] = event.type;
     float before = engineDamage.totalDamage;
     OriginalSoundRequest sound{-1};
     applyOriginalHitDamage(motion.speed, heat, engineDamage, stats, event, random, motion.lodDistance, true,
@@ -710,7 +833,24 @@ OriginalFireballDispatch PracticeVehicle::fireballDispatch() {
         fireballHandler(engine, engineEffectPosition(engine), scale, rng);
     };
 }
+ForceFeedbackPod PracticeVehicle::forcePod() const {
+    ForceFeedbackPod pod;
+    pod.flags0 = motion.speed.flags0;
+    pod.flags1 = motion.speed.flags1;
+    pod.surfaceReaction = surfaceReaction;
+    pod.speed = speed;
+    pod.maximumSpeed = stats.maxSpeed;
+    pod.surfaceSpeedFactor = motion.speed.surfaceSpeedFactor;
+    pod.manualTilt = orientation.manualTilt;
+    pod.enginePull = enginePull;
+    pod.slide = slideHeld;
+    pod.repairing = repairingEngines;
+    pod.damage = engineDamage.damage;
+    pod.status = heat.engineStatus;
+    return pod;
+}
 bool PracticeVehicle::captureExplosionSound(const ExplosionEvent &event) {
+    pendingForces.exploded |= event.started;
     auto sounds = originalExplosionSounds(event);
     const Vec3 source = engineEffectPosition(event.side == 1 ? 2 : 1);
     if (event.started && event.side)

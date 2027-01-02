@@ -30,6 +30,8 @@ FrontendUtilityPanel renderFrontendShopControls(const FrontendFonts &,const std:
 FrontendUtilityPanel renderFrontendSettingsPanel(const FrontendFonts &,const FrontendMenuTheme &,
                                                  const std::string &text);
 FrontendUtilityPanel renderFrontendPausePanel(const FrontendFonts &,const std::string &text);
+// LAN pages: a title, then ". " information lines, "> " or "  " choices and "~ " chat lines.
+FrontendUtilityPanel renderFrontendLanPanel(const FrontendFonts &,const std::string &text);
 struct FrontendHubLabels;
 enum class FrontendHubAction : unsigned;
 struct FrontendHubPanel {Texture base,highlight;std::vector<std::array<int,4>> hitRects;};

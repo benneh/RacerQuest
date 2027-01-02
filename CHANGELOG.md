@@ -1,5 +1,11 @@
 # Release history
 
+## 1.3.0 · Android build 242 · 2 January 2027
+
+Adds the original game's LAN multiplayer. Host or join races on your local network, including against the original Windows game.
+
+Adds the original game's force feedback settings, felt through the Quest controllers. They are in Options, under Force feedback. Engine rumble is off by default.
+
 ## 1.2.0 · Android build 235 · 1 January 2027
 
 Adds a slide button that works like the original's. Hold the left grip, or the left trigger in HOTAS, to loosen the pod's grip while you steer normally. Roll left has moved from the left grip to holding the left stick click. Left-handed mode mirrors both.

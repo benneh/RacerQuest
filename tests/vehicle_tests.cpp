@@ -419,6 +419,78 @@ int main(int argc, char **argv) {
                 car.step(TrackQueries(empty), {}, 1.0 / 120);
             require(car.needsReset, "Falling outside geometry did not request reset");
         }
+        // The same drive as the player's controllers feel it.
+        {
+            PracticeVehicle car(readPodStats(argv[1], 0), readPodVisualOffsets(argv[1], 0));
+            require(car.reset(road, {0, 0, 20}, {0, 1, 0}), "Force feedback reset failed");
+            ForceFeedback force;
+            force.settings.engineRumble = true;
+            force.begin();
+            unsigned played = 0;
+            auto drive = [&](DrivingInput in, int steps) {
+                for (int i = 0; i < steps; ++i) {
+                    car.step(road, in, 1.0 / 120);
+                    force.step(car.forcePod(), car.takeForceEvents(), 1.0 / 120);
+                    for (const auto &slot : force.state())
+                        if (slot.playing)
+                            played |= 1u << slot.effect;
+                }
+            };
+            auto felt = [&](ForceEffect effect) { return (played & (1u << int(effect))) != 0; };
+            drive({}, 2);
+            require(felt(ForceEffect::GForce) && felt(ForceEffect::EngineRumble), "Engine or G-forces missing at rest");
+            DrivingInput in{1, 0, false};
+            drive(in, 2400);
+            require(!felt(ForceEffect::SlideSlip) && !felt(ForceEffect::StartBoost) && !felt(ForceEffect::EngineFire),
+                    "Plain driving played another effect");
+            in.slide = true;
+            drive(in, 10);
+            require(felt(ForceEffect::SlideSlip), "Slide was not felt");
+            in.slide = false;
+            played = 0;
+            drive(in, 10);
+            require(felt(ForceEffect::GForce) && !(felt(ForceEffect::SlideSlip)), "G-forces did not return after a slide");
+            in.manualTilt = -1;
+            drive(in, 40);
+            require(felt(ForceEffect::RollLeft) && force.state()[2].direction == 90, "Roll was not felt on the left");
+            in.manualTilt = 0;
+            in.pitch = 1;
+            drive(in, 130);
+            in.boost = true;
+            drive(in, 1);
+            require(felt(ForceEffect::StartBoost), "Boost start was not felt");
+            in.boost = false;
+            in.pitch = 0;
+            in.brake = true;
+            drive(in, 2);
+            require(felt(ForceEffect::EndBoost), "Boost end was not felt");
+            in.brake = false;
+            in.pitch = 1;
+            in.boost = true;
+            for (int i = 0; i < 1600 && !car.overheatEvents; ++i)
+                drive(in, 1);
+            drive(in, 2);
+            require(felt(ForceEffect::EngineBlowOut) && felt(ForceEffect::EngineFire), "Engine fire was not felt");
+            in = {};
+            OriginalRandom random;
+            auto worst = [&] {
+                float most = 0;
+                for (float damage : car.damageState().damage)
+                    most = std::max(most, damage);
+                return most;
+            };
+            for (int i = 0; i < 40 && worst() <= .6f; ++i)
+                car.applyPodImpact(0, 1200, random);
+            require(!car.exploding() && worst() > .6f, "Damage for the repair check failed");
+            in.repair = true;
+            drive(in, 120);
+            require(felt(ForceEffect::Repair), "Repair was not felt");
+            force.stopAll();
+            car.applyPodImpact(0, 300, random);
+            force.step(car.forcePod(), car.takeForceEvents(), 1.0 / 120);
+            require(force.state()[4].playing && force.state()[4].effect == int(ForceEffect::Collision),
+                    "Pod contact was not felt");
+        }
         // Full boost lifecycle through the integrated controller on a flat road.
         // These are state-transition checks, not original-game race replay claims.
         {

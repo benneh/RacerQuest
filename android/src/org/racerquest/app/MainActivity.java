@@ -17,6 +17,17 @@ public final class MainActivity extends NativeActivity {
     public void openNameKeyboard(int request, String text, int limit) { nameKeyboard.open(request, text, limit); }
     public void closeNameKeyboard() { nameKeyboard.close(); }
     public String getNameKeyboard() { return nameKeyboard.state(); }
+    private android.net.wifi.WifiManager.MulticastLock lanLock;
+    /** Lets broadcasts from other machines reach the app while the multiplayer menu is in use. */
+    public void listenOnLan(boolean on) {
+        try {
+            if (lanLock == null) {
+                lanLock = ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).createMulticastLock("RacerQuest");
+                lanLock.setReferenceCounted(false);
+            }
+            if (on) lanLock.acquire(); else if (lanLock.isHeld()) lanLock.release();
+        } catch (RuntimeException error) { android.util.Log.e("RacerQuest", "LAN_LOCK", error); }
+    }
     private void exportLegacyTakes() {
         File dir = getExternalFilesDir(null);
         if (dir == null) return;

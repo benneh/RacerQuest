@@ -20,12 +20,20 @@ RaceField::RaceField(const std::string &executable, std::shared_ptr<const TrackR
     if (settings.level <= 0)
         throw std::invalid_argument("Course has no original AI settings");
     afterRoster.state = config.seed;
-    entries = originalSinglePlayerRoster(config.pilot, course.favorite, config.count, config.rosterMode,
-                                         afterRoster);
+    const bool network = !config.networkPilots.empty();
+    if (network) {
+        if (config.networkPilots.size() > 20 || config.networkSlot < 0 ||
+            size_t(config.networkSlot) >= config.networkPilots.size())
+            throw std::invalid_argument("Invalid LAN race roster");
+        for (size_t i = 0; i < config.networkPilots.size(); ++i)
+            entries.push_back({config.networkPilots[i], {int(i) == config.networkSlot, false}});
+    } else
+        entries = originalSinglePlayerRoster(config.pilot, course.favorite, config.count, config.rosterMode,
+                                             afterRoster);
     cars.reserve(entries.size());
     for (size_t i = 0; i < entries.size(); ++i) {
         const auto &entry = entries[i];
-        auto stats = entry.ownership.local ? readPodStats(executable, entry.pilot)
+        auto stats = entry.ownership.local || network ? readPodStats(executable, entry.pilot)
                                            : readAiPodStats(executable, entry.pilot);
         if (entry.ownership.local && config.career)
             stats = upgradedPodStats(stats, *config.career);
@@ -35,6 +43,10 @@ RaceField::RaceField(const std::string &executable, std::shared_ptr<const TrackR
         if (entry.ownership.local)
             local = int(i);
     }
+    remote.assign(cars.size(), network);
+    if (network)
+        remote[size_t(local)] = 0;
+    remoteStates.resize(cars.size());
     standings.resize(cars.size());
     peers.resize(cars.size());
     contacts.resize(cars.size());
@@ -46,6 +58,7 @@ bool RaceField::reset(const TrackQueries &world, float savedBestLap) {
     failure.clear();
     flames->reset();
     random = afterRoster;
+    std::fill(remoteStates.begin(), remoteStates.end(), std::nullopt);
     // InitTrack (0x466bd0) seeds the history with slot indices, not ranks or zeroes.
     for (size_t slot = 0; slot < previousSpeechRanks.size(); ++slot)
         previousSpeechRanks[slot] = int16_t(slot);
@@ -93,13 +106,19 @@ bool RaceField::step(const TrackQueries &world, DrivingInput input, double dt,
     flames->beginStep(dt);
     refreshStandings();
     for (size_t i = 0; i < cars.size(); ++i) {
-        if (cars[i].unsupportedSurface) {
+        if (driven(int(i)) && cars[i].unsupportedSurface) {
             failure = "Racer " + std::to_string(i + 1) + " reached an unsupported track surface";
             return false;
         }
     }
     for (int slot : spawn.order) {
         auto &car = cars[slot];
+        if (!driven(slot)) {
+            previous[slot] = currentPose(car);
+            car.followRemote(world, remoteStates[size_t(slot)], raceLaps, cameras, dt,
+                             cars[size_t(local)].race().clock.running());
+            continue;
+        }
         car.checkAiStallRecovery(dt);
         if ((slot != local || car.race().finished()) && car.needsReset && !car.beginRecovery(world)) {
             failure = "Could not recover racer " + std::to_string(slot + 1);
@@ -118,6 +137,8 @@ bool RaceField::step(const TrackQueries &world, DrivingInput input, double dt,
     for (size_t object = 0; object < spawn.order.size(); ++object) {
         int slot = spawn.order[object];
         auto &car = cars[slot];
+        if (!driven(slot))
+            continue;
         if (slot == local && !car.race().finished())
             car.prepareStep(input, dt, &random);
         else {
@@ -138,17 +159,23 @@ bool RaceField::step(const TrackQueries &world, DrivingInput input, double dt,
         }
     }
     for (int slot : spawn.order)
-        cars[slot].advanceMovement(world);
+        if (driven(slot))
+            cars[slot].advanceMovement(world);
     for (size_t object = 0; object < spawn.order.size(); ++object) {
+        if (!driven(spawn.order[object]))
+            continue;
         cars[spawn.order[object]].finishStep(world, &random, [&] {
             // Earlier F2 calls may have changed either member of this pair.
             for (size_t i = 0; i < spawn.order.size(); ++i)
                 contacts[i] = cars[spawn.order[i]].podContactState();
             auto events = resolveOriginalPodCollision(contacts, unsigned(object), dt);
+            // Every machine works out the bump for its own pod only.
             for (size_t i = 0; i < spawn.order.size(); ++i)
-                cars[spawn.order[i]].setPodContactGeometry(contacts[i]);
+                if (driven(spawn.order[i]))
+                    cars[spawn.order[i]].setPodContactGeometry(contacts[i]);
             for (const auto &event : events)
-                cars[spawn.order[event.slot]].applyPodImpact(event.maximumSpeed, event.force, random);
+                if (driven(spawn.order[event.slot]))
+                    cars[spawn.order[event.slot]].applyPodImpact(event.maximumSpeed, event.force, random);
         });
     }
     // Results are current for the HUD; pacing used one pre-step standings snapshot.
@@ -213,6 +240,13 @@ RacerPose RaceField::pose(size_t slot, float blend) const {
     Vec3 up = normalize(a.up * (1 - blend) + b.up * blend);
     Vec3 right = normalize(cross(forward, up));
     return {a.position * (1 - blend) + b.position * blend, forward, normalize(cross(right, forward))};
+}
+void RaceField::takeOver(size_t slot) {
+    if (!remote.at(slot))
+        return;
+    remote[slot] = 0;
+    remoteStates[slot].reset();
+    cars[slot].driveByComputer();
 }
 bool RaceField::allFinished() const {
     return initialized &&

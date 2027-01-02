@@ -9,6 +9,10 @@
 #include "dashboard.hpp"
 #include "named_career.hpp"
 #include "pc_career.hpp"
+#include "lan_session.hpp"
+#include <deque>
+#include <fstream>
+#include <random>
 #include "frontend_profile.hpp"
 #include "frontend_start.hpp"
 #include "energy_binder.hpp"
@@ -41,6 +45,7 @@
 #include "runtime_grip.hpp"
 #include "controller_annotations.hpp"
 #include "throttle_levers.hpp"
+#include "force_feedback.hpp"
 #include "race_field.hpp"
 #include "race_radar_art.hpp"
 #include "race_hud_art.hpp"
@@ -139,10 +144,11 @@ struct Settings : VrEnhancements {
     bool podReflections = true;
     bool raceAntialiasing = true;
     bool throttleLevers = true; // Drawn in the cockpit, whatever the steering mode.
+    ForceFeedbackSettings force;
     int hdTextures = 8; // 0 shows the original textures, 8 the added pack at its full size.
     std::array<CockpitSeatCalibration, 23> cockpitSeats{};
 };
-static constexpr int menuRows = 93;
+static constexpr int menuRows = 104;
 static constexpr const char *tiltCurveNames[] = {"linear", "progressive", "strong curve"};
 static constexpr const char *rideNames[] = {"off", "low", "medium", "high"};
 static constexpr const char *steeringNames[] = {"thumbstick", "left wrist twist", "right wrist twist",
@@ -298,6 +304,7 @@ class App {
     friend struct CareerMenuTest;
     friend struct FrontendAppTest;
     friend struct RaceSetupFocusTest;
+    friend struct LanAppTest;
     friend struct RaceRenderProbe;
     friend struct MenuComfortProbe;
     android_app *app;
@@ -393,7 +400,7 @@ class App {
     void changeProfileMenu(int direction,bool activate);
     static NamedCareerSave commitNamedRuntime(const std::string &,NamedCareerToken,const CareerSave &);
     RaceSessionOptions freeRaceOptions,loadingRaceOptions,activeRaceOptions;
-    RaceSessionOptions desiredRaceOptions() const {return careerActive?RaceSessionOptions{}:freeRaceOptions;}
+    RaceSessionOptions desiredRaceOptions() const {return lanRacing?lanOptions:careerActive?RaceSessionOptions{}:freeRaceOptions;}
     bool loadingTrackMatches(const std::string &revision) const {
         return loadingIndex==trackIndex&&loadingMirrored==mirrored&&loadingPilot==settings.pilot&&
             loadingRevision==revision&&loadingCareerRevision==careerLoadRevision&&loadingRaceOptions==desiredRaceOptions()&&loadingProfileIdentity==careerSelection.profileId&&loadingTournament==careerSelection.tournament;
@@ -927,20 +934,23 @@ class App {
         if(menuPage==10)return legalActions;
         static const std::vector<int> texturePackActions{90,89,91,30};
         if(menuPage==11)return texturePackActions;
+        static const std::vector<int> forceActions{94,95,96,97,98,99,100,101,102,103,30};
+        if(menuPage==12)return forceActions;
 #if RQ_VIDEO_CAPTURE
-        static const std::vector<int> settingsCategories{26,27,28,29,78,79,80,81,82,75,30};
+        static const std::vector<int> settingsCategories{26,27,28,93,29,78,79,80,81,82,75,30};
 #else
-        static const std::vector<int> settingsCategories{26,27,28,29,82,75,30};
+        static const std::vector<int> settingsCategories{26,27,28,93,29,82,75,30};
 #endif
         if(loaded&&titleSettings&&menuPage==0)return settingsCategories;
 #if RQ_VIDEO_CAPTURE
-        static const std::vector<int> pauseCategories{26,27,28,78,79,80,82,75,30};
+        static const std::vector<int> pauseCategories{26,27,28,93,78,79,80,82,75,30};
 #else
-        static const std::vector<int> pauseCategories{26,27,28,82,75,30};
+        static const std::vector<int> pauseCategories{26,27,28,93,82,75,30};
 #endif
         if(loaded&&pauseSettings&&menuPage==0)return pauseCategories;
         static const std::vector<int> pauseActions{66,67,69,68};
-        if(pauseRootOpen())return pauseActions;
+        static const std::vector<int> lanPauseActions{66,69,68}; // nobody can restart everyone's race
+        if(pauseRootOpen())return lanRacing?lanPauseActions:pauseActions;
         static const std::array<std::vector<int>,6> courseDetails{{{44,45,46,35,37},{47,44,45,46,35,37},
             {35,37},{47,35,37},{48,35,37},{47,48,35,37}}};
         static const std::vector<int> upgrades{43,37};
@@ -951,9 +961,9 @@ class App {
             return courseDetails[frontCareerSelection||careerActive?2+unsigned(mirror)+2*unsigned(prize):unsigned(mirror)];
         }
 #if RQ_VIDEO_CAPTURE
-        static const std::array<std::vector<int>, 10> pages{{{0, 26, 27, 28, 78, 79, 80, 82, 75},
+        static const std::array<std::vector<int>, 10> pages{{{0, 26, 27, 28, 93, 78, 79, 80, 82, 75},
 #else
-        static const std::array<std::vector<int>, 10> pages{{{0, 26, 27, 28, 82, 75},
+        static const std::array<std::vector<int>, 10> pages{{{0, 26, 27, 28, 93, 82, 75},
 #endif
                                                             {5, 31, 50, 51, 52, 53, 86, 88, 72, 92, 73, 59, 87, 62, 63, 64, 65, 16, 22, 74, 56, 54, 30},
                                                             {12, 13, 14, 15, 77, 30},
@@ -1033,7 +1043,7 @@ class App {
         if(titleSettings&&menuPage==0){titleSettings=false;openTitle();return;}
         if(pauseSettings&&menuPage==0){pauseSettings=false;selected=69;lastPanel.clear();return;}
         if(menuPage==11){menuPage=4;selected=89;lastPanel.clear();return;}
-        selected = menuPage == 10 ? 82 : menuPage == 9 ? 75 : 25 + menuPage;
+        selected = menuPage == 12 ? 93 : menuPage == 10 ? 82 : menuPage == 9 ? 75 : 25 + menuPage;
         menuPage = 0;
         lastPanel.clear();
     }
@@ -1103,7 +1113,7 @@ class App {
     std::string pcPanelJobKey,pcPanelPublishedKey,pcPanelPublishedDataKey;
     mutable std::vector<int> pcActionIds;
     struct PcChoice {enum Kind{Racer,Previous,Next,Scan,Back} kind;unsigned index=0;};
-    bool pcImportOpen() const {return menu&&pcImportPage;}
+    bool pcImportOpen() const {return menu&&(pcImportPage||lanPage!=LanPage::None);}
     std::vector<PcChoice> pcChoices() const;
     std::string pcDataKey() const;
     bool pcInputReady() const {return pcImportOpen()&&pcPanelPublishedDataKey==pcDataKey()&&!pcPanelPublishedDataKey.empty();}
@@ -1113,6 +1123,55 @@ class App {
     void maybeLoadPcImport();
     void changePcImport(bool activate);
     void closePcImport();
+    // Multiplayer on the local network; see lan_screens.inc.
+    enum class LanPage {None,Start,Host,Games,Lobby,Loading};
+    enum class LanRow {Host,Join,Name,GameName,Password,Create,Game,Racer,Track,Laps,Say,Race,Back};
+    enum class LanStage {Load,Wait,Count,Hold,Run};
+    struct LanChoice {LanRow row;std::string text;unsigned index=0;};
+    struct LanView {
+        lan::LanRace::Phase phase=lan::LanRace::Phase::Closed;
+        bool host=false,canStart=false;int own=-1;std::string error;
+        std::array<lan::LobbyPlayer,lan::maxRacers> players{};
+        std::array<lan::PodState,lan::maxRacers> pods{};
+        lan::LobbySettings settings;
+    } lanView;
+    struct {int pilot=0,track=0;bool mirrored=false;} lanBefore;
+    std::unique_ptr<lan::LanSession> lan;
+    LanPage lanPage=LanPage::None;
+    LanStage lanStage=LanStage::Load;
+    bool lanRacing=false;
+    int lanTyping=-1;
+    unsigned lanJoin=0;
+    double lanClock=0;
+    RaceSessionOptions lanOptions;
+    std::string lanName,lanGame,lanPassword,lanMessage,lanGameTitle;
+    std::deque<std::string> lanChat;
+    std::vector<lan::SessionInfo> lanGames;
+    void openLan();
+    void showLan(LanPage page);
+    void closeLan();
+    void backLan();
+    void changeLan(int direction,bool activate);
+    void joinLan();
+    void lanListen(bool on);
+    void lanType(int field,const std::string &text);
+    void lanTyped(int field,const std::string &text);
+    void updateLanTyping(float dt);
+    void updateLan(float dt);
+    std::vector<LanChoice> lanChoices() const;
+    std::string lanTrackName() const;
+    std::string lanDataKey() const;
+    std::string lanPanelText() const;
+    void beginLanRace();
+    void advanceLanRace();
+    void stepLanRace(double dt);
+    void publishLanRace();
+    void lanStarted();
+    void lanLapDone();
+    bool lanCoasted(bool wasCountdown);
+    void leaveLanRace();
+    void retireLan();
+    void returnToLanLobby();
     std::optional<unsigned> pendingRacerChoiceSlot;
     CareerRules careerRules;
     CareerRaceSelection careerSelection;
@@ -1748,6 +1807,16 @@ class App {
                     (textures == 0 || textures == 4 || textures == 8))
                     s.hdTextures = textures ? 8 : 0; // Build 219 could also save 4.
                 optionalBool("throttle_levers_v1", s.throttleLevers);
+                std::string forceTag; std::array<int, 9> force{};
+                if (f >> forceTag && (forceTag == "force_feedback_v1" || forceTag == "force_feedback_v2")) {
+                    for (int &value : force) f >> value;
+                    const bool valid = f && force[0] >= 0 && force[0] <= 1 && force[1] >= 1 && force[1] <= 3 &&
+                        std::all_of(force.begin() + 2, force.begin() + 7, [](int v) { return v >= 0 && v <= 3; }) &&
+                        force[7] >= 0 && force[7] <= 1 && force[8] >= 0 && force[8] <= 1;
+                    if (valid)
+                        s.force = {force[0] != 0, force[1], force[2], force[3], force[4], force[5], force[6],
+                                   force[7] != 0, force[8] != 0 && forceTag == "force_feedback_v2"}; // Build 239 saved its rumble default, on.
+                }
                 // Consume legacy fields above to preserve subsequent saved preferences.
                 s.enhancements = true;
                 s.rivalHeadphones = true;
@@ -1785,6 +1854,10 @@ class App {
             f << " race_display_v1 " << settings.raceDisplay;
             f << " hd_textures_v1 " << settings.hdTextures;
             f << " throttle_levers_v1 " << int(settings.throttleLevers);
+            const auto &force = settings.force;
+            f << " force_feedback_v2 " << int(force.enabled) << ' ' << force.strength << ' ' << force.autoCenter << ' '
+              << force.collisions << ' ' << force.damage << ' ' << force.terrain << ' ' << force.podActions << ' '
+              << int(force.gForces) << ' ' << int(force.engineRumble);
             f.flush();
             if (!f)
                 return false;
@@ -2023,6 +2096,14 @@ class App {
     float analog(XrAction a, int hand);
     void feedback();
     void handPulse(int hand);
+    ForceFeedback forceFeedback;
+    std::array<ForceFeel, 2> forceSent{};
+    std::array<XrTime, 2> forceSentAt{};
+    bool forceLive = false;
+    float forceSteering = 0, forceSteeringRate = 0;
+    void stepForces(float steering, double dt);
+    bool forcesLive() const;
+    void updateForces(XrTime time, bool allowed = true);
     void change(int direction, bool activate = true);
     void changeCareer(int direction, bool activate);
     void startCareer();
@@ -2952,6 +3033,9 @@ void App::applyPerformance() {
 }
 void App::resetPosition() {
     endFreeRoam();
+    forceFeedback.stopAll();
+    forceFeedback.begin();
+    forceSteering = forceSteeringRate = 0;
     raceTauntInput.suppress();
     performanceMinimumFPS=0;performanceWindows=performanceMisses=0;
     ++dashboardGeneration;
@@ -4196,8 +4280,9 @@ bool App::discardObsoleteTrackJob(const std::string &revision) {
 std::unique_ptr<RaceField> App::makeRaceField(const std::string &executable,std::shared_ptr<const TrackRoute> route,
         CourseRaceInfo course,unsigned pilot,const std::optional<CareerProfile> &career,RaceSessionOptions options) {
     if(options.laps<1||options.laps>5||options.difficulty< -1||options.difficulty>1||
-       (options.racers!=1&&options.racers!=2&&options.racers!=4&&options.racers!=8&&options.racers!=12))throw std::runtime_error("Invalid race options");
+       (options.networkPilots.empty()&&options.racers!=1&&options.racers!=2&&options.racers!=4&&options.racers!=8&&options.racers!=12))throw std::runtime_error("Invalid race options");
     RaceFieldConfig config;config.pilot=pilot;config.career=career;config.laps=options.laps;config.count=options.racers;config.difficulty=options.difficulty;
+    config.networkPilots=options.networkPilots;config.networkSlot=options.networkSlot;
     return std::make_unique<RaceField>(executable,std::move(route),course,config);
 }
 bool App::changeFreeRaceOption(FrontendCourseOption option,int direction) {
@@ -4859,6 +4944,63 @@ void App::updateCaptureHaptics() {
     }
 }
 #endif
+// The original's effects for the step the player's pod has just taken.
+void App::stepForces(float steering, double dt) {
+    forceFeedback.settings = settings.force;
+    forceSteeringRate += ((steering - forceSteering) / float(dt) - forceSteeringRate) * .2f;
+    forceSteering = steering;
+    forceFeedback.step(vehicle->forcePod(), vehicle->takeForceEvents(), dt);
+    if (timedDriving && vehicle->race().finished())
+        forceFeedback.stopAll();
+}
+bool App::forcesLive() const {
+    if (!focused || !session || !loaded || !driving || !vehicle || !settings.force.enabled || menuFade.busy() ||
+        (timedDriving && vehicle->race().finished()))
+        return false;
+    // A LAN race carries on behind the menu, and so do its forces, as on the PC.
+    return !menu || (lanRacing && lanPage == LanPage::None);
+}
+void App::updateForces(XrTime time, bool allowed) {
+    const bool live = allowed && forcesLive();
+    if (live != forceLive) {
+        forceFeedback.settings = settings.force;
+        if (live)
+            forceFeedback.stop(ForceEffect::AutoCenter);
+        else
+            forceFeedback.stopAll(true); // 0x4456b0: a paused stick only centres itself.
+        forceLive = live;
+    }
+    const auto feel = live ? forceFeedback.feel(forceSteering, forceSteeringRate) : std::array<ForceFeel, 2>{};
+    for (int hand = 0; hand < 2; ++hand) {
+        const bool on = feel[hand].amplitude >= .01f, was = forceSent[hand].amplitude > 0;
+        if (!session || (!on && !was))
+            continue;
+#if RQ_VIDEO_CAPTURE
+        if (captureHaptics.busy(hapticTimeMs()))
+            continue;
+#endif
+        XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
+        info.action = haptic;
+        info.subactionPath = hands[hand];
+        if (!on) {
+            xrStopHapticFeedback(session, &info);
+            forceSent[hand] = {};
+            continue;
+        }
+        // Each pulse outlasts the gap to the next one, so a steady force has no seams.
+        const bool same = std::abs(feel[hand].amplitude - forceSent[hand].amplitude) < .01f &&
+                          std::abs(feel[hand].frequency - forceSent[hand].frequency) < 1;
+        if (same && time - forceSentAt[hand] < 40000000)
+            continue;
+        XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+        vibration.duration = 100000000;
+        vibration.frequency = feel[hand].frequency > 0 ? feel[hand].frequency : XR_FREQUENCY_UNSPECIFIED;
+        vibration.amplitude = feel[hand].amplitude;
+        xrApplyHapticFeedback(session, &info, reinterpret_cast<XrHapticBaseHeader *>(&vibration));
+        forceSent[hand] = feel[hand];
+        forceSentAt[hand] = time;
+    }
+}
 void App::feedback() {
     handPulse(settings.mappedHand(1));
 }
@@ -5113,9 +5255,11 @@ void App::changeTitle(bool back) {
         if(request.quit)quitRequested=true;
     }else {
         if(selected<0||size_t(selected)>=titleActions.size())return;
-        request=titleState.advance(1000,unsigned(titleActions[selected]),false);
+        request=titleState.advance(1000,unsigned(titleActions[selected]),true);
         if(request.page==0x2736) {
             if(beginOriginalEntry(titleState.tournament))titleEntry=true;
+        }else if(request.page==0x186a5) {
+            openLan();return;
         }else if(request.page==21) {
             titlePage=false;titleSettings=true;pauseSettings=false;menuPage=0;selected=26;lastPanel.clear();
         }else if(request.dialog){titleDialogOrigin=selected;selected=int(frontendDialogInitialFocus(request.dialog==16?2:1));}
@@ -5242,17 +5386,20 @@ std::string pcDisplayName(std::string value) {
 }
 std::vector<App::PcChoice> App::pcChoices() const {
     std::vector<PcChoice> choices;
+    if(lanPage!=LanPage::None){choices.resize(lanChoices().size(),{PcChoice::Back});return choices;}
     if(pcFiles)for(unsigned i=pcImportFirst;i<pcFiles->racers.size()&&i<pcImportFirst+2;++i)choices.push_back({PcChoice::Racer,i});
     if(pcImportFirst)choices.push_back({PcChoice::Previous});
     if(pcFiles&&pcImportFirst+2<pcFiles->racers.size())choices.push_back({PcChoice::Next});
     choices.push_back({PcChoice::Scan});choices.push_back({PcChoice::Back});return choices;
 }
 std::string App::pcDataKey() const {
+    if(lanPage!=LanPage::None)return lanDataKey();
     return gameRevision+":"+std::to_string(namedCareer?namedCareer->generation():0)+":"+std::to_string(careerSelection.profileId)+":"+
         std::to_string(pcRequestedTicket)+":"+std::to_string(pcImportFirst)+":"+std::to_string(bool(pcFiles))+":"+
         std::to_string(pcScanJob.valid())+":"+std::to_string(bool(pendingCareerSave));
 }
 std::string App::pcPanelText() const {
+    if(lanPage!=LanPage::None)return lanPanelText();
     std::ostringstream text;text<<"PC RACERS\nRacer progress and parts\n";
     if(!pcImportMessage.empty())text<<pcImportMessage<<"\n";
     else if(!pcScanError.empty())text<<pcScanError<<"\n";
@@ -5283,6 +5430,7 @@ void App::openPcImport() {
     scanPcImport();renderedPanelContext=-1;
 }
 void App::closePcImport() {
+    if(lanPage!=LanPage::None){backLan();return;}
     if(pendingNamedSelection||pcImportSaving)return;
     pcImportPage=false;menu=true;menuPage=4;selected=49;lastPanel.clear();renderedPanelContext=-1;
 }
@@ -5308,6 +5456,7 @@ void App::changePcImport(bool activate) {
 }
 void App::maybeLoadPcImport() {
     if(!pcImportOpen())return;
+    if(lanPage==LanPage::None) {
     if(pcFiles&&pcScanAssets!=gameRevision)scanPcImport();
     if(pcScanJob.valid()&&pcScanJob.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
         try {
@@ -5324,6 +5473,7 @@ void App::maybeLoadPcImport() {
             pcScanJob=std::async(std::launch::async,[directory]{return discoverPcCareerFiles(directory+"/../player");});
         }
     }
+    }
     if(!profileAssets||profileAssetsRevision!=importRevision())return;
     const auto data=pcDataKey(),text=pcPanelText(),key=data+":"+std::to_string(selected)+":"+text;
     if(pcPanelJob.valid()) {
@@ -5339,9 +5489,10 @@ void App::maybeLoadPcImport() {
         }catch(const std::exception &e){pcScanError="Could not draw PC racers. Choose Scan again.";LOG("PC_PANEL_FAILED %s",e.what());}
     }
     if(pcPanelPublishedKey==key)return;
-    const auto assets=profileAssets;pcPanelJobKey=key;
-    pcPanelJob=std::async(std::launch::async,[assets,text]{return renderFrontendPausePanel(assets->fonts,text);});
+    const auto assets=profileAssets;pcPanelJobKey=key;const bool network=lanPage!=LanPage::None;
+    pcPanelJob=std::async(std::launch::async,[assets,text,network]{return network?renderFrontendLanPanel(assets->fonts,text):renderFrontendPausePanel(assets->fonts,text);});
 }
+#include "lan_screens.inc"
 void App::maybeLoadProfileMenu() {
     if((!profileMenuOpen()&&!titleOpen()&&!pcImportOpen()&&!titleSettings&&!pauseSettings)||gameRevision.empty())return;
     try {
@@ -6007,6 +6158,7 @@ bool App::leaveDirectDroids() {
 }
 void App::openPlanetsAfterRace() {
     applyHdTexturesAfterRace();
+    if(lanRacing){returnToLanLobby();return;}
     // A free race belongs to the main menu that launched it, as a career race does.
     const bool freeRace=!careerActive&&careerSave&&!careerSelection.tournament&&!pendingCareerSave&&
         namedContextValid()&&(!namedCareer||careerSelection.profileId);
@@ -6109,6 +6261,7 @@ void App::openNameKeyboard() {
 }
 void App::updateNameKeyboard(float dt) {
     auto &k=nameKeyboard;
+    if(lanTyping>=0)return;
     if(!namePage) {
         if(k.open&&k.hide)k.hide();
         k.offered=k.open=k.submit=false;return;
@@ -6370,7 +6523,7 @@ void App::advanceMenuFade(float dt) {
     }
 }
 void App::change(int direction, bool activate) {
-    if(pcImportOpen()){changePcImport(activate);return;}
+    if(pcImportOpen()){if(lanPage!=LanPage::None)changeLan(direction,activate);else changePcImport(activate);return;}
     // Imported files are known, but the initial track is still being prepared.
     // Do not let hidden first-run setup actions interrupt normal startup.
     if(!loaded&&!gameRevision.empty())return;
@@ -6496,7 +6649,7 @@ void App::change(int direction, bool activate) {
         changeCareer(direction, activate);
         return;
     }
-    if (!activate && selected != 79 && selected != 80 && selected != 77 && (selected == 0 || selected == 1 || selected == 9 || 
+    if (!activate && !(selected >= 94 && selected <= 102) && selected != 79 && selected != 80 && selected != 77 && (selected == 0 || selected == 1 || selected == 9 || 
                       selected == 23 || selected == 24 || (selected >= 26 && selected != 54 &&
                        selected != 74 && selected != 56 && selected != 59 && selected != 72 && selected != 87 && selected != 88 && selected != 92 &&
                        (selected < 62 || selected > 65)) || (selected>=66 && selected!=72 && selected!=74 && selected!=86 && selected!=87 && selected!=88 && selected!=92)))
@@ -6528,6 +6681,38 @@ void App::change(int direction, bool activate) {
         feedback();
         return;
 #endif
+    case 93:
+        menuPage = 12;
+        selected = 94;
+        lastPanel.clear();
+        feedback();
+        return;
+    case 94:
+        settings.force.enabled = !settings.force.enabled;
+        break;
+    case 95: // The strength has no OFF, as in the original.
+        settings.force.strength = (settings.force.strength - 1 + (direction < 0 ? 2 : 1)) % 3 + 1;
+        break;
+    case 96:
+    case 97:
+    case 98:
+    case 99:
+    case 100: {
+        int *levels[] = {&settings.force.autoCenter, &settings.force.collisions, &settings.force.damage,
+                         &settings.force.terrain, &settings.force.podActions};
+        int &level = *levels[selected - 96];
+        level = (level + (direction < 0 ? 3 : 1)) % 4;
+        break;
+    }
+    case 101:
+        settings.force.gForces = !settings.force.gForces;
+        break;
+    case 102:
+        settings.force.engineRumble = !settings.force.engineRumble;
+        break;
+    case 103:
+        settings.force = {};
+        break;
     case 77:
         settings.leftHanded = !settings.leftHanded;
         tiltSteering.reset();
@@ -6578,6 +6763,7 @@ void App::change(int direction, bool activate) {
         pauseSettings=false;resetPosition();menu=false;tiltSteering.reset();startPlanetIntroduction();feedback();return;
     case 68:
         endFreeRoam();
+        if(lanRacing){retireLan();feedback();return;}
         pauseSettings=false;cancelCareerLaunch();cancelFreeLaunch();raceResults=false;
         openPlanetsAfterRace();
         simulationTime=0;lastPanel.clear();feedback();return;
@@ -7232,22 +7418,29 @@ void App::input(float dt, XrTime time) {
                 selected=menuPage==6?39:35;
         }
         // Results retain their finish snapshot while the background race continues.
-        if (raceResults && loaded && driving && vehicle && collision &&
+        // A LAN race goes on for everyone else, so the local pod coasts while a menu is open.
+        if ((raceResults || (lanRacing && lanPage == LanPage::None && !vehicle->race().finished())) && loaded && driving && vehicle && collision &&
             !standingsOpen() && !ceremonyOpen() && !unlockOpen()) {
             constexpr double step = 1.0 / 120;
             simulationTime += dt;
             int steps = 0;
             while (simulationTime >= step && steps++ < 6) {
                 if (fieldRacing) {
+                    stepLanRace(step);
+                    const bool wasCountdown = vehicle->race().countdown(), wasFinished = vehicle->race().finished();
                     if (!raceFieldReady() || !raceField->step(TrackQueries(*collision), {}, step)) {
                         simulationTime = 0;
                         break;
                     }
+                    // The others still have to hear about a start or a lap behind the pause menu.
+                    if (lanRacing && !wasFinished && !lanCoasted(wasCountdown)) break;
                 } else {
                     if (vehicle->needsReset && !vehicle->unsupportedSurface)
                         vehicle->beginRecovery(TrackQueries(*collision));
                     vehicle->step(TrackQueries(*collision), {}, step);
                 }
+                if (!raceResults)
+                    stepForces(0, step);
                 simulationTime -= step;
             }
             simulationTime = std::min(simulationTime, step);
@@ -7288,8 +7481,6 @@ void App::input(float dt, XrTime time) {
         controls.boost = button(accept);
         controls.repair = repairHeld;
         unsigned previousBoostEvents = vehicle->boostEvents, previousHeatEvents = vehicle->overheatEvents;
-        unsigned previousDamageEvents = vehicle->damageEvents;
-        unsigned previousCharge = vehicle->chargeState().stage;
         // Fixed simulation rate and interpolation keep handling independent of display Hz.
         constexpr double step = 1.0 / 120;
         const bool introFrame = gridIntroduction.active;
@@ -7364,6 +7555,7 @@ void App::input(float dt, XrTime time) {
             if (ignitionCue.sound >= 0)
                 raceAudioEvents.emit(ignitionCue);
             if (fieldRacing) {
+                stepLanRace(step);
                 if (!raceField->step(TrackQueries(*collision), controls, step, simulationCameras)) {
                     status = raceField->error() + ". Reset to start.";
                     LOG("RACE_FIELD_STOP %s", status.c_str());
@@ -7374,6 +7566,7 @@ void App::input(float dt, XrTime time) {
                 }
             } else
                 vehicle->step(TrackQueries(*collision), controls, step);
+            stepForces(controls.steering, step);
             const int finishRank = fieldRacing ? raceField->results()[raceField->localIndex()].rank : 1;
             auto emitSmoke = [&](const ExplosionSmokeEvents &events) {
                 for (unsigned e = 0; e < events.count; ++e)
@@ -7408,14 +7601,14 @@ void App::input(float dt, XrTime time) {
                     raceAudioEvents.emit(tone);
             }
             if (wasCountdown && !vehicle->race().countdown()) {
-                feedback();
+                lanStarted();
                 LOG("RACE_GO launch_boost=%d", int((vehicle->motionState().speed.flags1 & 0x2000) != 0));
             }
             if (timedDriving && vehicle->lapCrossed) {
+                lanLapDone();
                 LOG("RACE_LAP lap=%d total=%.6f split=%.6f", vehicle->race().score.completedLaps,
                     vehicle->race().score.totalTime,
                     vehicle->race().score.lapTimes[vehicle->race().score.completedLaps - 1]);
-                feedback();
             }
             if (timedDriving && vehicle->race().finished()) {
                 if(fieldRacing&&raceField) {
@@ -7490,6 +7683,8 @@ void App::input(float dt, XrTime time) {
                 // A crash changes the pod's pose, not the player's chosen
                 // controller neutral. Holding unequal tips must still steer.
                 tiltSteering.clearSmoothing();
+                forceFeedback.stopAll();
+                forceFeedback.begin();
                 status = "Drive resumed";
                 LOG("RECOVERY_RELEASE count=%u", vehicle->recoveryEvents);
             }
@@ -7503,10 +7698,6 @@ void App::input(float dt, XrTime time) {
         float blend = float(simulationTime / step);
         raceBlend = (raceResults || menu) ? 1 : blend;
         updateDrivingView(raceBlend);
-        if ((previousCharge != 2 && vehicle->chargeState().stage == 2) ||
-            previousBoostEvents != vehicle->boostEvents || previousHeatEvents != vehicle->overheatEvents ||
-            previousDamageEvents != vehicle->damageEvents)
-            feedback();
         if (previousBoostEvents != vehicle->boostEvents || previousHeatEvents != vehicle->overheatEvents)
             LOG("BOOST_HEAT_EVENT boosts=%u overheats=%u heat=%.1f", vehicle->boostEvents,
                 vehicle->overheatEvents, 100 - vehicle->heatState().temperature);
@@ -7667,12 +7858,12 @@ std::string App::panelText() {
     if(pcImportOpen())return pcPanelText();
     if(pauseRootOpen()) {
         const auto row=[&](int action,const char *label){s<<(selected==action?"> ":"  ")<<label<<'\n';};
-        row(66,"Continue");row(67,"Restart Race");row(69,"VR Options");row(68,"Quit Race");
+        row(66,"Continue");if(!lanRacing)row(67,"Restart Race");row(69,"VR Options");row(68,"Quit Race");
         return s.str();
     }
     static constexpr const char *pageTitles[] = {"OPTIONS", "VR SETTINGS", "CONTROLS", "AUDIO",
                                                  "GAME FILES", "SELECT COURSE", "SELECT VEHICLE", "INSPECT VEHICLE", "UPGRADES", "RESET ALL SETTINGS?",
-                                                 "ABOUT & LICENCES", "ADD HD TEXTURE PACK"};
+                                                 "ABOUT & LICENCES", "ADD HD TEXTURE PACK", "FORCE FEEDBACK SETTINGS"};
     s << std::fixed << std::setprecision(0) << ((titleSettings||pauseSettings)&&menuPage==0?"OPTIONS":pageTitles[menuPage]) << "\n"
       << (menuPage==9 ? "Includes all seat alignments. Career progress is kept." : status) << "\n\n";
     if(careerLaunch||freeLaunch)s<<"Race starts when loading finishes.\n"<<(settings.leftHanded?"Y":"B")<<" returns to main menu.\n\n";
@@ -7751,6 +7942,18 @@ std::string App::panelText() {
     labels[90] = "Open the 8x pack's download page";
     labels[91] = "Choose the ZIP myself";
     labels[72] = std::string("Animated controller models: ")+(settings.controllerModels?"shown":"hidden");
+    static constexpr const char *forceLevels[] = {"OFF", "LOW", "MED", "HIGH"};
+    labels[93] = "Force feedback";
+    labels[94] = std::string("Enable Force Feedback: ") + (settings.force.enabled ? "on" : "off");
+    labels[95] = std::string("Overall Force Strength: ") + forceLevels[settings.force.strength];
+    labels[96] = std::string("Auto-Center Stiffness: ") + forceLevels[settings.force.autoCenter];
+    labels[97] = std::string("Collision Effects: ") + forceLevels[settings.force.collisions];
+    labels[98] = std::string("Damage Effects: ") + forceLevels[settings.force.damage];
+    labels[99] = std::string("Terrain Effects: ") + forceLevels[settings.force.terrain];
+    labels[100] = std::string("Pod Action Effects: ") + forceLevels[settings.force.podActions];
+    labels[101] = std::string("Enable G-Forces: ") + (settings.force.gForces ? "on" : "off");
+    labels[102] = std::string("Enable Engine Rumble: ") + (settings.force.engineRumble ? "on" : "off");
+    labels[103] = "Defaults";
     labels[26] = "VR settings";
     labels[27] = "Controls";
     labels[28] = "Audio";
@@ -9491,6 +9694,7 @@ void App::frame() {
         capture.stop();
         updateCaptureHaptics();
 #endif
+        updateForces(state.predictedDisplayTime, false);
         movieFrame(state);
         return;
     }
@@ -9498,7 +9702,9 @@ void App::frame() {
     if (loaded && !menu && !menuFade.busy() && focused && state.shouldRender) {
         advanceRaceGeometry(dt);
     }
+    updateLan(dt);
     input(dt, state.predictedDisplayTime);
+    publishLanRace();
     if(quitRequested){quitRequested=false;ANativeActivity_finish(app->activity);}
     maybeLoad();
     if(loaded&&focused&&menu&&!titleVisited&&!trackJob.valid()&&!stagingTrack&&!reloadTrack&&!pendingCareerSave&&!careerWrite.valid())openTitle(true);
@@ -9945,6 +10151,7 @@ void App::frame() {
             submitted = true;
         }
     }
+    updateForces(state.predictedDisplayTime);
 #if RQ_VIDEO_CAPTURE
     updateCaptureHaptics();
 #endif

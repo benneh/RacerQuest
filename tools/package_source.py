@@ -12,7 +12,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from build import ROOT, BUILD
 
-SUFFIXES = {".cpp", ".hpp", ".java", ".py", ".xml", ".cmd"}
+SUFFIXES = {".cpp", ".hpp", ".inc", ".java", ".py", ".xml", ".cmd"}
 TOP = ("CMakeLists.txt", "LICENSE", "THIRD_PARTY.md",
        "dependencies.lock.json", ".clang-format")
 # Named one by one: the folder also holds downloads, build output and an APK.
@@ -58,7 +58,7 @@ def main():
                 int(attributes[android + "versionCode"]) != package["versionCode"]):
             raise RuntimeError("Source/package version mismatch")
         for path in (ROOT / "native").rglob("*"):
-            if path.is_file() and path.suffix in (".cpp", ".hpp") and path.stat().st_mtime > library.stat().st_mtime:
+            if path.is_file() and path.suffix in (".cpp", ".hpp", ".inc") and path.stat().st_mtime > library.stat().st_mtime:
                 raise RuntimeError("Native source changed after build: " + str(path))
         for path in (ROOT / "android/src").rglob("*.java"):
             if path.stat().st_mtime > dex.stat().st_mtime:
@@ -84,7 +84,7 @@ def main():
         for path in sorted((ROOT / folder).rglob("*")):
             artwork=path.suffix=='.png' and path.is_relative_to(ROOT/'android/res')
             if path.is_file() and (path.suffix in SUFFIXES or artwork):
-                if folder=='tools' and path.suffix!='.cpp' and path.name not in {
+                if folder=='tools' and path.suffix not in ('.cpp','.hpp') and path.name not in {
                     'build.py','verify_package.py','package_source.py','legal_pages.py',
                     'generate_grips.py','generate_kemar.py','generate_sanm_tables.py','generate_vima_tables.py'}:
                     continue

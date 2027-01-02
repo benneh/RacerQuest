@@ -54,9 +54,10 @@ def apk(release=False):
         for asset in sorted((ROOT/'assets/grips').iterdir()):
             if asset.name in {'grip-'+side+suffix for side in ('left','right') for suffix in ('.rqcm','.rqct')}:
                 z.write(asset,'assets/controllers/'+asset.name)
-    local=ROOT/'local'; local.mkdir(exist_ok=True); key=local/('release.keystore' if release else 'development.keystore')
+    local=pathlib.Path(os.environ.get('RACER_KEYS',ROOT/'local')); local.mkdir(exist_ok=True); key=local/('release.keystore' if release else 'development.keystore')
     # Keep the signing identity private and reusable outside the source tree.
     if release:
+        if 'RACER_KEYS' in os.environ and not key.is_file(): raise RuntimeError('The release key is missing from RACER_KEYS')
         import secrets
         password=local/'release.password'
         if not key.exists() and not password.exists():

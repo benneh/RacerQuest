@@ -310,12 +310,52 @@ struct CareerMenuTest {
         std::cout<<"PASS retail Continue/Restart/VR Options/Quit Race pause structure and nested VR settings return flow\n";
         for(bool title:{false,true}) {
             a.titleSettings=title;a.menuPage=0;a.selected=26;
-            check(a.mainMenuActions()==(title?std::vector<int>{26,27,28,29,82,75,30}:std::vector<int>{0,26,27,28,82,75}),"Incorrect settings categories");
+            check(a.mainMenuActions()==(title?std::vector<int>{26,27,28,93,29,82,75,30}:std::vector<int>{0,26,27,28,93,82,75}),"Incorrect settings categories");
             a.change(1);
             check(a.menuPage==1&&a.mainMenuActions()==std::vector<int>({5,31,50,51,52,53,86,88,72,92,73,59,87,62,63,64,65,16,22,74,56,54,30}),"Incorrect merged settings");
             check(a.panelText().find("Align Player Position")!=std::string::npos,"Alignment missing");
             a.selected=30;a.change(1);check(a.menuPage==0&&a.selected==26,"Back lost VR settings");
         }
+        for(bool pause : {false,true}) {
+            a.titleSettings=!pause; a.pauseSettings=pause;a.menuPage=0;a.settings.force={};
+            a.selected=93;a.change(1,false);check(a.menuPage==0,"Stick movement opened the force feedback page");
+            a.change(1);
+            check(a.menuPage==12&&a.selected==94&&a.mainMenuActions()==std::vector<int>({94,95,96,97,98,99,100,101,102,103,30}),"Force feedback page rows");
+            const auto shows=[&](const char *row){check(a.panelText().find(row)!=std::string::npos,row);};
+            for(const char *row:{"FORCE FEEDBACK SETTINGS\n","Enable Force Feedback: on\n","Overall Force Strength: HIGH\n","Auto-Center Stiffness: HIGH\n",
+                "Collision Effects: MED\n","Damage Effects: MED\n","Terrain Effects: MED\n","Pod Action Effects: MED\n",
+                "Enable G-Forces: on\n","Enable Engine Rumble: off\n","Defaults\n","Back to options\n"})shows(row);
+            a.change(-1,false);shows("Enable Force Feedback: off\n");
+            a.selected=95;a.change(1,false);shows("Overall Force Strength: LOW\n");a.change(-1,false);shows("Overall Force Strength: HIGH\n");a.change(-1,false);shows("Overall Force Strength: MED\n");
+            a.selected=97;a.change(1,false);shows("Collision Effects: HIGH\n");a.change(1,false);shows("Collision Effects: OFF\n");a.change(-1,false);shows("Collision Effects: HIGH\n");
+            a.selected=98;a.change(-1,false);a.change(-1,false);shows("Damage Effects: OFF\n");
+            a.selected=99;a.change(-1,false);shows("Terrain Effects: LOW\n");
+            a.selected=101;a.change(1);shows("Enable G-Forces: off\n");
+            a.selected=102;a.change(1);shows("Enable Engine Rumble: on\n");
+            const auto chosen=a.settings.force;a.settings.force={};a.loadSettings();
+            check(!a.settings.force.enabled&&a.settings.force.strength==2&&a.settings.force.autoCenter==3&&a.settings.force.collisions==3&&
+                  a.settings.force.damage==0&&a.settings.force.terrain==1&&a.settings.force.podActions==2&&!a.settings.force.gForces&&
+                  a.settings.force.engineRumble&&!chosen.enabled,"Force feedback options did not persist");
+            {
+                const std::string file=root+"/vr-settings.txt";std::ifstream in(file);std::string all((std::istreambuf_iterator<char>(in)),{});in.close();
+                const auto at=all.find(" force_feedback_v2 ");check(at!=std::string::npos,"Force feedback tag missing");
+                {std::ofstream legacy(file);legacy<<all.substr(0,at);}
+                const bool levers=a.settings.throttleLevers;a.loadSettings();
+                check(a.settings.force.enabled&&a.settings.force.strength==3&&a.settings.throttleLevers==levers,"Older settings lost the force feedback defaults or a preference");
+                {std::ofstream earlier(file);earlier<<all.substr(0,at)<<" force_feedback_v1 1 2 3 1 2 0 2 0 1";}
+                a.loadSettings();check(!a.settings.force.engineRumble&&a.settings.force.enabled&&a.settings.force.strength==2&&a.settings.force.collisions==1&&
+                    a.settings.force.terrain==0&&!a.settings.force.gForces&&a.settings.throttleLevers==levers,"Build 239 settings kept its rumble default or lost a choice");
+                a.settings.force.engineRumble=true;a.saveSettings();a.settings.force={};a.loadSettings();check(a.settings.force.engineRumble,"Chosen engine rumble did not persist");
+                {std::ofstream broken(file);broken<<all.substr(0,at)<<" force_feedback_v2 1 9 3 2 2 2 2 1 1";}
+                a.loadSettings();
+                check(a.settings.force.strength==3,"Broken force feedback options were accepted");
+            }
+            a.settings.force.damage=0;a.selected=103;a.change(1,false);check(a.settings.force.damage==0,"Stick movement restored the defaults");
+            a.change(1);check(a.settings.force.damage==2&&a.menuPage==12,"Force feedback defaults");
+            a.backMenu();check(a.menuPage==0&&a.selected==93&&a.titleSettings==!pause&&a.pauseSettings==pause,"Force feedback Back lost its row");
+            a.change(1);a.selected=30;a.change(1);check(a.menuPage==0&&a.selected==93,"Force feedback on-screen Back lost its row");
+        }
+        std::cout<<"PASS force feedback options, defaults, persistence and Back\n";
         for(bool pause : {false,true}) {
             a.titleSettings=!pause; a.pauseSettings=pause;
             a.settings.pilot=3; a.settings.height=.45f; a.settings.musicVolume=.1f;

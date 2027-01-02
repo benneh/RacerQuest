@@ -1917,22 +1917,22 @@ struct FrontendAppTest {
         settle();require(!a.titleAlternate&&a.titleActions.size()==5,"Main controls failed to rebuild after abandoned credits upload");
         capture("credits-return");
         a.selected=3;settle();a.dispatchMenuAction();require(a.titleSettings&&!a.titleOpen()&&a.menuPage==0,"Title Settings did not open settings categories");
-        require(a.mainMenuActions()==std::vector<int>({26,27,28,29,82,75,30}),"Title settings hid a category or exposed race actions");
+        require(a.mainMenuActions()==std::vector<int>({26,27,28,93,29,82,75,30}),"Title settings hid a category or exposed race actions");
         require(a.panelText().find("Back to title")!=std::string::npos,"Settings hub mislabeled its return destination");
         a.lastPanel.clear();a.updatePanel();
         require(a.utilityPanelReady&&a.utilityPanelHitRects.size()==a.mainMenuActions().size()&&a.panelHitRegions.empty(),
             "Title settings hub did not use the shared pause-format panel");
-        const std::array<int,4> settingsRows{0,1,2,3};
-        for(int page=0;page<4;++page) {
+        const std::array<int,5> settingsRows{0,1,2,4,3},settingsPages{1,2,3,4,12},settingsIds{26,27,28,29,93};
+        for(int page=0;page<5;++page) {
             a.lastPanel.clear();a.updatePanel();require(a.selectPointerOption(settingsRows[page]),"Settings category rejected pointer focus");a.dispatchMenuAction();
-            require(a.titleSettings&&a.menuPage==page+1&&!a.titleOpen(),"Settings category did not open from title");
+            require(a.titleSettings&&a.menuPage==settingsPages[page]&&!a.titleOpen(),"Settings category did not open from title");
             require(a.panelText().find("Back to options")!=std::string::npos,"Settings child mislabeled its return destination");
             a.lastPanel.clear();a.updatePanel();
             require(a.utilityPanelReady&&a.utilityPanelHitRects.size()==a.mainMenuActions().size()&&a.panelHitRegions.empty(),
                 "Settings child did not use the shared pause-format panel");
-            if(page==0) {
+            if(page==0||page==4) {
                 const auto sheet=renderFrontendPausePanel(a.profileAssets->fonts,a.panelText()).texture;
-                std::ofstream out(output+"/settings-vr.ppm",std::ios::binary);out<<"P6\n"<<sheet.width<<' '<<sheet.height<<"\n255\n";
+                std::ofstream out(output+(page?"/settings-force.ppm":"/settings-vr.ppm"),std::ios::binary);out<<"P6\n"<<sheet.width<<' '<<sheet.height<<"\n255\n";
                 for(size_t at=0;at<sheet.rgba.size();at+=4)out.write((const char *)&sheet.rgba[at],3);
             }
             if(page==2) {
@@ -1944,14 +1944,11 @@ struct FrontendAppTest {
                 a.dispatchMenuAction(-direction,false);require(std::abs(a.settings.effectsVolume-effects)<.001f,"Title Audio failed to restore effects volume");
             }
             if(page%2){a.selected=30;a.dispatchMenuAction();}else a.backMenu();
-            require(a.titleSettings&&a.menuPage==0&&a.selected==26+page&&a.menu,"Settings Back lost category focus or closed the menu");
+            require(a.titleSettings&&a.menuPage==0&&a.selected==settingsIds[page]&&a.menu,"Settings Back lost category focus or closed the menu");
         }
         a.backMenu();settle();require(a.titleOpen()&&!a.titleSettings&&a.titleTimeline.racer==0,"Settings Back did not restore title");
-        a.selected=2;settle();a.dispatchMenuAction();require(a.titleState.pendingDialog==13&&!a.titleInputReady(),"Multiplayer did not invalidate old pointer map");
-        a.frontMenuSounds={};a.moveMenuSelection(1);require(a.selected==0&&!a.frontMenuSounds.count&&!a.selectPointerOption(0),"Unpublished modal accepted focus or sound");settle();capture("network");
-        require(!a.quitRequested&&a.titleDialogRects.size()==1,"Unavailable network dialog enabled host actions");
-        a.frontMenuSounds={};for(int step:{-1,0,1,2,-2})a.moveMenuSelection(step);
-        require(a.selected==0&&a.selectPointerOption(0)&&!a.frontMenuSounds.count,"One-button modal repeated focus sound");a.backMenu();settle();
+        a.selected=2;settle();a.dispatchMenuAction();require(!a.titleOpen()&&a.pcImportOpen()&&a.lanPage==App::LanPage::Start,"Multiplayer did not open its menu");
+        a.backMenu();require(a.titleOpen()&&a.selected==2&&!a.pcImportOpen()&&!a.lan,"Multiplayer Back did not return to its title row");settle();
         a.selected=4;settle();a.dispatchMenuAction();require(a.titleState.pendingDialog==16&&a.selected==0&&a.titleDialogOrigin==4,"Quit confirmation lost original first-button focus");settle();
         require(!a.titlePointerInput({0,0},{true,true},{false,false})&&!a.quitRequested&&a.titleState.pendingDialog==16,"Held opening triggers confirmed Quit");
         for(unsigned row=0;row<a.titleDialogRects.size();++row) {
@@ -2011,6 +2008,39 @@ struct FrontendAppTest {
         require(glGetError()==GL_NO_ERROR,"Title GPU state error");
         a.titlePage=false;a.titleEntry=false;a.titleSettings=false;a.careerSelection.tournament=true;
         std::cout<<"PASS live staged original title artwork/logo clipping/stereo,clock-only animation,focus/origin/modal pause,Settings/profile return,both mode routes,unavailable multiplayer and guarded Quit requests\n";
+    }
+    static void lanMenuFlow(App &a,const std::string &output) {
+        a.menuFade={};a.pendingMenuAction.reset();a.titlePage=false;a.menu=true;a.menuPage=4;a.placePanel=a.placeFront=false;
+        for(unsigned i=0;i<23;++i)if(a.pilotNames[i].empty())a.pilotNames[i]="Ody Mandrell";
+        auto page=[&](App::LanPage which,const std::string &name) {
+            a.lanPage=which;a.selected=0;
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+            do{a.maybeLoadFrontend(0);a.updatePanel();require(std::chrono::steady_clock::now()<deadline,"Multiplayer page did not settle");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+            while(a.pcPanelJob.valid()||!a.pcInputReady());
+            require(a.utilityPanelHitRects.size()==a.lanChoices().size(),"Multiplayer rows and pointer areas differ");
+            for(unsigned row=0;row<a.utilityPanelHitRects.size();++row) {
+                const auto &r=a.utilityPanelHitRects[row];
+                require(a.pointerOption(Vec3{((r[0]+r[2])*.5f/1280-.5f)*1.7f,(.5f-(r[1]+r[3])*.5f/960)*1.275f,0})==int(row),"Multiplayer pointer misses its row");
+            }
+            glDepthMask(GL_TRUE);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+            a.drawMenuPanel(projection({-.7f,.7f,.7f,-.7f},500));
+            std::vector<uint8_t> pixels(768*768*4);glReadPixels(0,0,768,768,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+            std::ofstream out(output+"/lan-"+name+".ppm",std::ios::binary);out<<"P6\n768 768\n255\n";
+            for(int y=767;y>=0;--y)for(unsigned x=0;x<768;++x)out.write((char*)&pixels[(y*768+x)*4],3);
+        };
+        a.lanName="ANN";a.lanGame="ANN's Game";a.lanPassword="pod";
+        page(App::LanPage::Start,"start");page(App::LanPage::Host,"host");page(App::LanPage::Games,"searching");
+        for(unsigned i=0;i<8;++i){lan::SessionInfo s;s.name=lan::widen("PLAYER "+std::to_string(i+1)+"'s Game:");a.lanGames.push_back(s);}
+        page(App::LanPage::Games,"games");
+        a.lanGameTitle="ANN's Game";a.lanChat={"BEA has joined the game.","BEA says 'hello there'"};
+        for(unsigned count:{2u,20u})for(bool host:{true,false}) {
+            a.lanView={};a.lanView.phase=lan::LanRace::Phase::Lobby;a.lanView.host=host;a.lanView.own=host?0:1;a.lanView.canStart=true;
+            for(unsigned i=0;i<count;++i){a.lanView.players[i].active=true;a.lanView.players[i].name=i==0?"ANN":i==1?"BEA":"LONGPLAYERNAM"+std::to_string(i);a.lanView.settings.pilots[i]=int(i);}
+            page(App::LanPage::Lobby,std::string("lobby-")+(host?"host-":"guest-")+std::to_string(count));
+        }
+        a.lanView.settings.track=23;page(App::LanPage::Loading,"loading");
+        a.lanPage=App::LanPage::None;a.lanView={};a.lanGames.clear();a.lanChat.clear();a.pcPanelPublishedDataKey.clear();
+        std::cout<<"PASS multiplayer menu pages, pointer rows and full lobbies\n";
     }
     static void pcImportFlow(App &a,const std::string &output) {
         const auto root=output+"/pc-import",player=root+"/player";require(mkdir(root.c_str(),0700)==0&&mkdir(player.c_str(),0700)==0,"Cannot create PC import QA directory");
@@ -4218,6 +4248,7 @@ struct FrontendAppTest {
         freeEntryFlow(a);
         profileMenuFlow(a,exe,output);
         titleFlow(a,exe,output);
+        lanMenuFlow(a,output);
         pcImportFlow(a,output);
         glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&colour);glDeleteRenderbuffers(1,&depth);
         require(images==16,"Missing planet coverage");
